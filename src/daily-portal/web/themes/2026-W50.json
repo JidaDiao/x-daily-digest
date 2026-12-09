@@ -1,0 +1,26 @@
+{
+  "week": "2026-W50",
+  "name": "纸本编辑部",
+  "stance": "温润米纸底 + 墨黑标题 + 一点朱砂，像翻一本顺手的技术小刊，不抢内容的风头。",
+  "elements": ["things-soft-shadow", "digvps-blur-enter", "ollama-pill-cta"],
+  "card_style": "editorial-paper",
+  "motion": "blur-reveal",
+  "bg_pattern": "paper-grain",
+  "active": true,
+  "vars": {
+    "--bg": "#f5f1e8",
+    "--surface": "#fbf9f4",
+    "--fg": "#181715",
+    "--muted": "#6c675e",
+    "--border": "rgba(24,23,21,.10)",
+    "--accent": "#b93822",
+    "--accent-soft": "rgba(185,56,34,.10)",
+    "--radius": "24px",
+    "--shadow": "0 20px 56px -34px rgba(24,23,21,.22)",
+    "--ease": "cubic-bezier(.22,1,.36,1)"
+  },
+  "meta": {
+    "author": "DiaoDaily",
+    "note": "默认首发每周主题皮肤（温润纸感）"
+  }
+}

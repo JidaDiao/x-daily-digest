@@ -11,11 +11,41 @@
 from __future__ import annotations
 import argparse, datetime, json, os, sys
 
+from pathlib import Path
+
+try:
+    _p = Path(__file__).resolve()
+    if len(_p.parents) > 2:
+        _src_root = _p.parents[2]
+        if str(_src_root) not in sys.path:
+            sys.path.insert(0, str(_src_root))
+    from dd_common.paths import portal_bin_dir  # noqa: E402
+except ImportError:
+    def portal_bin_dir() -> Path:
+        env = os.environ.get("DAILY_PORTAL_BIN")
+        if env:
+            return Path(env)
+        here = Path(__file__).resolve().parent
+        if (here / "prefs.py").is_file():
+            return here
+        srv = Path("/srv/daily/bin")
+        return srv if srv.is_dir() else here
+
 SH = datetime.timezone(datetime.timedelta(hours=8))
 VPS = os.environ.get("DAILY_VPS") or ""
 KEY = os.environ.get("DAILY_SSH_KEY", os.path.expanduser("~/.ssh/vps_jidadiao"))
 REMOTE = "/srv/daily/bin/pref-summary.py"
 DB_DEFAULT = os.environ.get("PREFS_DB", "/srv/daily/data/prefs.db")
+
+REASON_LABELS = {
+    "no_info_gap": "没信息差",
+    "low_quality": "太水/AI味",
+    "not_interested": "不关心这方向",
+    "author_mute": "少推这作者",
+    "firsthand": "一手实测",
+    "useful_tool": "工具实用",
+    "deep_thinking": "深度思考",
+}
 
 def _cut_iso(days: int) -> str:
     t = datetime.datetime.now(datetime.timezone.utc) - datetime.timedelta(days=days)
@@ -24,7 +54,7 @@ def _cut_iso(days: int) -> str:
 def summarize(db: str, days: int = 7) -> dict:
     sys.path.insert(0, os.path.dirname(db) if False else "/srv/daily/bin")
     # Prefer sibling prefs.py next to this file's deployed copy, else daily-portal bin on box
-    for d in (os.path.dirname(os.path.abspath(__file__)), "/srv/daily/bin", "/workspace/daily-portal/bin"):
+    for d in (os.path.dirname(os.path.abspath(__file__)), str(portal_bin_dir()), "/srv/daily/bin", "/workspace/daily-portal/bin"):
         if os.path.isfile(os.path.join(d, "prefs.py")):
             if d not in sys.path: sys.path.insert(0, d)
             break
@@ -37,9 +67,16 @@ def summarize(db: str, days: int = 7) -> dict:
               AND coalesce(occurred_at,ts)>=? AND coalesce(json_extract(meta,'$.test'),0)=0
             ORDER BY coalesce(occurred_at,ts) DESC, id DESC LIMIT 400""", (since,)).fetchall()
         likes, dislikes = [], []
+        dislike_reasons, like_reasons = {}, {}
         seen_note = set()
         for r in rows:
             meta = json.loads(r["meta"] or "{}")
+            for rs in meta.get("reasons") or []:
+                lbl = REASON_LABELS.get(rs, rs)
+                if r["action"] == "dislike":
+                    dislike_reasons[lbl] = dislike_reasons.get(lbl, 0) + 1
+                else:
+                    like_reasons[lbl] = like_reasons.get(lbl, 0) + 1
             if r["action"] == "comment":
                 note = (meta.get("note") or "").strip()
                 if not note: continue
@@ -66,13 +103,23 @@ def summarize(db: str, days: int = 7) -> dict:
             parts.append("最近喜欢：" + "；".join(likes[:3]))
         if dislikes:
             parts.append("最近不喜欢：" + "；".join(dislikes[:3]))
+        if dislike_reasons:
+            parts.append("踩因统计：" + "、".join(f"{k}×{v}" for k, v in sorted(dislike_reasons.items(), key=lambda x: -x[1])[:4]))
         if not parts:
             summary = ""
         else:
             summary = " ".join(parts)
             if len(summary) > 220:
                 summary = summary[:217] + "…"
-        return {"like_reasons": likes, "dislike_reasons": dislikes, "summary": summary, "days": days, "tz": "Asia/Shanghai"}
+        return {
+            "like_reasons": likes,
+            "dislike_reasons": dislikes,
+            "dislike_reason_counts": dislike_reasons,
+            "like_reason_counts": like_reasons,
+            "summary": summary,
+            "days": days,
+            "tz": "Asia/Shanghai",
+        }
     finally:
         c.close()
 

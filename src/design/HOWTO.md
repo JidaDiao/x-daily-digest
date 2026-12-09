@@ -1,13 +1,10 @@
-> **硬规则 v3（2026-10-31 用户确认，2026-11-01 起生效，取代「2 Web + 2 App」）**
-> 1. 每期固定 **8 条：Web 4 + App 4**。上一期用过的站点/App/元素，下一期不再用（build 会对照 recommended.md 和 blocks/_archive/<上一期>/ 自动拦）。
-> 2. 每条在 meta 里写 `focus`：`交互` / `界面` / `兼具`（最多 1 条兼具）。**交互 ≥ 4、界面 ≥ 3**（兼具两边都算）。
->    - **交互**：价值在「怎么操作」——新的手势、拖拽、按住、状态切换、动效反馈。必须写 `how`（怎么操作，一句话）和 `fresh`（为什么新鲜，一句话），页面会显示这两行。
->    - **界面**：价值在「看一眼就惊艳」——版式、字体、配色、留白、插画/质感。
-> 3. 质量优先：不够 8 条不凑。用 `python3 build.py <date> --allow-short`，并在任一 meta 或 `blocks/_short.json` 写 `short_reason`（缺了什么、为什么），页面顶部会显示；交付消息里也要写。
-> 4. Web 仍是代码 live demo（可轻复刻，每站 1 个关键元素）；App 放 Mobbin 原视频（mp4 → .mp4.b64，`muted loop playsinline preload="metadata"`，外壳进视口才加载/播放）或原图。
-> 5. 页面变长：`--check` 跑 390/360 手机检查；页面+素材合计建议 ≤ 8MB（build 超了会提示，视频压到 480px 宽、24–30fps、CRF≈30、截短到 15s 内）。
-> 6. 日期 < 2026-11-01 仍按旧规则（2 Web + 2 App）校验，旧页面可照常重建。
-> 7. **任何一期 07:30 前发布不了，立刻告诉「每日推送」**（id 550c708e-e3d6-4f4d-aa2c-e8a1ef4ad9ef，SendToAgent priority:true）：哪一期、卡在哪个阶段、预计何时补发。不要等到推送时才暴露。
+> **硬规则 v4（2026-12-10 起生效，设计灵感 2.0）**
+> 1. 每期固定 **10 条**，支持 `Web` / `macOS` 可交互 Live Demo 与 `App` Mobbin 原图/原视频，**具体各品类条数不做限制**（30 天站点冷却，见 `sources.yaml` & `design-history.json`）。
+> 2. 每条在 meta 里写 `focus`：`交互` / `界面` / `兼具`（v4 兼具最多 2 条）。**交互 ≥ 4、界面 ≥ 3**（兼具两边都算），至少 1 条以卡片/图标/标签颜值为主。
+> 3. 质量优先：不够 10 条不凑。用 `python3 build.py <date> --allow-short` 并写明 `short_reason`。
+> 4. `Web` 与 `macOS` 为代码 live demo（macOS 可复用 template.html 的 `.mac-win`/`.mac-glass`/`.mac-popover`）；`App` 放 Mobbin 原图或外置压缩 `.mp4`（`data-src="assets/<date>/..."`，向后兼容旧 `.mp4.b64`），`muted loop playsinline preload="metadata"`。
+> 5. 运行 `python3 build.py <date> --export-feed /tmp/design-feed.json --check` 做 390/360 检查并导出信息流载荷写入 `/api/feed/ingest`。
+> 6. 历史日期（`< 2026-11-01` 4 条、`< 2026-12-10` 8 条）按旧规则兼容重建。
 
 ## 阶段化流程（可断点续跑）
 状态文件：`stage/<date>/state.json`，用 `python3 tools/stage.py <date> next|done <阶段> [备注]|show`。

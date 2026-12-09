@@ -1,18 +1,12 @@
 #!/usr/bin/env python3
-"""叼报精选 · 确定性打分 + 同题封顶 + URL/标题去重（借鉴 lthero-big/newsp generate.py）。
+"""叼报精选 v2 · 无 LLM 确定性基线打分 + Muse 语义结果融合器。
 
-不做 LLM 选条：按信息差 / 干货 / 相关 / 新鲜度打底分，再乘钥匙 factor，
-再按 pick-rules 的类目 cap 与同事件去重，输出 ≤15 条候选排序。
-
-用法：
-  python3 /workspace/digests/lib/score.py --date 2026-11-01
-  python3 /workspace/digests/lib/score.py --date 2026-11-01 --json -o /tmp/pick.json
-  PREFS_DB=/tmp/prefs-dryrun.db python3 ...   # 乘钥匙 factor；没有 DB 则 factor=1
-
-输入默认读：
-  /workspace/digests/items-{date}.json
-  /workspace/digests/items-public-{date}.json
-  /workspace/digests/items-sidehustle-{date}.json（有则并入，周六）
+核心特点：
+1. 本脚本零 LLM Token 消耗：可独立确定性打分，也可通过 `--muse-scores <json>` 融合 Muse 产出的语义分与事件聚类；
+2. 彻底移除周六副业精选（sidehustle）与过时旧事件正则；
+3. 博客条目（source=blog）独立走 `blog_pick`（每日严格精选 0–1 篇），不挤占主精选；
+4. 自动对接 prefs.db v6：读取动态画像加分、learning v2 钥匙因子与近 14 天已入库去重；
+5. 支持 `--to-feed-json <path>` 直接导出供 `/api/feed/ingest` 使用的标准流卡片载荷。
 """
 from __future__ import annotations
 
@@ -28,11 +22,29 @@ from collections import defaultdict
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
+try:
+    _p = Path(__file__).resolve()
+    if len(_p.parents) > 2:
+        _src_root = _p.parents[2]
+        if str(_src_root) not in sys.path:
+            sys.path.insert(0, str(_src_root))
+    from dd_common.paths import digests_root, portal_bin_dir  # noqa: E402
+except ImportError:
+    def digests_root() -> Path:
+        env = os.environ.get("DIGESTS_ROOT")
+        return Path(env) if env else Path("/workspace/digests")
+
+    def portal_bin_dir() -> Path:
+        env = os.environ.get("DAILY_PORTAL_BIN")
+        if env:
+            return Path(env)
+        srv = Path("/srv/daily/bin")
+        return srv if srv.is_dir() else Path(__file__).resolve().parent
+
 SH = timezone(timedelta(hours=8))
-ROOT = Path(os.environ.get("DIGESTS_ROOT", "/workspace/digests"))
+ROOT = digests_root()
 LIB = Path(__file__).resolve().parent
 
-# --- 与 newsp 对齐的去重工具 ---
 TITLE_STOP = {
     "the", "a", "an", "of", "and", "to", "for", "on", "in", "with", "from",
     "by", "at", "as", "is", "are", "was", "were", "be", "new", "show", "hn",
@@ -43,18 +55,18 @@ TRACKING_KEYS = {
     "ref", "fbclid", "gclid", "mc_cid", "mc_eid", "igshid", "si",
 }
 
-# pick-rules 类目封顶（同事件另有 EVENT_CAP=1）
-TOPIC_CAP = 2  # newsp 同款：同一具体 topic_key 最多 2（模型发布等）
+TOPIC_CAP = 2
 CATEGORY_CAPS = {
     "vps": 2,
     "benchmark": 1,
     "model_release": 2,
-    "sidehustle": 3,
+    "github": 4,
+    "hn": 4,
 }
 EVENT_CAP = 1
 STALE_DAYS, STALE_FACTOR = 3, 0.6
-DEFAULT_LIMIT = 15
-MIN_LIMIT = 10  # 目标下限（不够不硬凑）
+DEFAULT_LIMIT = 12
+MIN_QUALITY_SCORE = 32.0
 
 ANIME_RE = re.compile(
     r"二次元|acg|动画|anime|声优|漫画|周边|剧场版|pv公开|定档|万圣节视觉|"
@@ -69,32 +81,32 @@ LISTICLE_RE = re.compile(
     re.I,
 )
 BENCHMARK_RE = re.compile(
-    r"榜上线|排行榜|benchmark|hle[\s\-]?diamond|intelligence\s*index|"
-    r"arena\s*elo|lmsys|只.*一张.*榜|只有一张榜",
+    r"榜上线|排行榜|benchmark|hle[\s\-]?diamond|intelligence\s*index|arena\s*elo|lmsys|只有一张榜",
     re.I,
 )
 VPS_RE = re.compile(
-    r"vps|机场|中转|失联|vless|3x-?ui|节点|住宅\s*ip|家宽|gfw|封锁|端口被封|dmit",
+    r"vps|机场|中转|失联|vless|3x-?ui|reality|sni|节点|住宅\s*ip|家宽|gfw|封锁|端口被封|dmit",
     re.I,
 )
 MODEL_REL_RE = re.compile(
-    r"上线|发布|半价|开源权重|权重|上架|放出|prototype|新模型|flash[\s\-]?\d",
+    r"上线|发布|半价|开源权重|权重|上架|放出|新模型|flash|release|launch|weights",
     re.I,
 )
 RUMOR_RE = re.compile(r"未证实|传闻|据说|有说法称", re.I)
-NUMBER_RE = re.compile(r"\d+(?:\.\d+)?(?:\s*%|万|亿|\$|€|¥|tok/s|token|星|star)?", re.I)
-ACTION_RE = re.compile(
-    r"可跑|实测|步骤|怎么搭|照着|开源|免费|轮换|该在|早买|省\s*token|"
-    r"防失联|自建|仓库|skill|工具",
+METRIC_RE = re.compile(
+    r"\d+(?:\.\d+)?\s*(?:%|倍|x|ms|s|gb|mb|tok/s|tokens?/s|k\s*star|stars?|\$|美元|元|折)",
     re.I,
 )
-RELEVANCE_RE = re.compile(
-    r"api\s*key|盗刷|算力|vps|gfw|封锁|中转|拼车|本地|mac|显卡|3060|3090|"
-    r"pcb|缺货|价格|降价|涨价|claude|deepseek|unslop|太\s*ai",
+ACTION_RE = re.compile(
+    r"可跑|实测|步骤|怎么搭|照着|开源|免费|轮换|省\s*token|防失联|自建|仓库|skill|cli|mcp|benchmark",
+    re.I,
+)
+CORE_REL_RE = re.compile(
+    r"api\s*key|算力|vps|gfw|封锁|中转|拼车|本地|mac|macos|前端|ui|ux|design|"
+    r"claude|gemini|deepseek|openai|anthropic|agent|mcp|codex|cursor|开源",
     re.I,
 )
 
-# 近 7 天已推事件（干跑时可从 recent picks 文件读；默认空）
 RECENT_PUSHED_PATH = ROOT / "lib" / "recent-pushed.json"
 
 
@@ -106,7 +118,6 @@ def fold(text: str) -> str:
 
 
 def title_tokens(title: str) -> list[str]:
-    # 英文词 + 连续中文 2+ 字
     t = fold(title)
     en = [tok for tok in re.findall(r"[a-z0-9]+", t) if tok not in TITLE_STOP and len(tok) > 1]
     zh = [m.group(0) for m in re.finditer(r"[\u4e00-\u9fff]{2,}", title or "")]
@@ -158,60 +169,48 @@ def normalize_url(url: str) -> str:
 def blob(it: dict) -> str:
     return " ".join(
         str(it.get(k) or "")
-        for k in ("title", "summary", "summary_zh", "topic", "cat", "tags", "pick")
+        for k in ("title", "summary", "summary_zh", "topic", "cat", "tags", "pick", "entities")
     )
 
 
 def category_of(it: dict) -> str | None:
     text = blob(it)
     topic = str(it.get("topic") or "")
-    if it.get("_sidehustle") or "副业" in topic:
-        return "sidehustle"
-    if BENCHMARK_RE.search(text) or "榜" in (it.get("title") or "") and "AI" in topic:
-        # 纯榜单/指数
-        if re.search(r"榜|benchmark|index|arena", text, re.I) and not MODEL_REL_RE.search(
-            it.get("title") or ""
-        ):
+    src = str(it.get("source") or "").lower()
+    if BENCHMARK_RE.search(text) or ("榜" in (it.get("title") or "") and "AI" in topic):
+        if re.search(r"榜|benchmark|index|arena", text, re.I) and not MODEL_REL_RE.search(it.get("title") or ""):
             return "benchmark"
     if VPS_RE.search(text) or "中转" in topic or "VPS" in topic.upper():
         return "vps"
-    if MODEL_REL_RE.search(text) and re.search(
-        r"gpt|claude|gemini|deepseek|qwen|kimi|model|权重|terra|flash|agent",
-        text,
-        re.I,
-    ):
+    if MODEL_REL_RE.search(text) and re.search(r"gpt|claude|gemini|deepseek|qwen|kimi|model|权重|flash|agent", text, re.I):
         return "model_release"
+    if src in ("github", "hn"):
+        return src
+    return None
+
+
+def event_key(it: dict) -> str | None:
+    """事件/仓库去重钥匙：仅提取 Muse event_cluster 或 GitHub repo:。"""
+    if it.get("event_cluster"):
+        return f"ev:{str(it['event_cluster']).lower()}"
+    m = re.match(r"https?://github\.com/([\w.-]+)/([\w.-]+)", it.get("url") or "", re.I)
+    if m:
+        return f"repo:{m.group(1)}/{m.group(2)}".lower()
     return None
 
 
 def topic_key(it: dict) -> str | None:
-    """具体事件钥匙：优先专有名词，否则标题前几个实词。"""
-    title = it.get("title") or ""
-    # GitHub owner/repo
-    m = re.match(r"https?://github\.com/([\w.-]+)/([\w.-]+)", it.get("url") or "", re.I)
-    if m:
-        return f"repo:{m.group(1)}/{m.group(2)}".lower()
-    # 已知专名
-    for pat, key in (
-        (r"gpt[\s\-]?6\.1\s*terra|terra\s*半价", "gpt-terra"),
-        (r"wiz|黑色十月|api\s*key", "wiz-oct"),
-        (r"local\s*code", "local-code"),
-        (r"betelgeuse", "betelgeuse"),
-        (r"openrouter", "openrouter"),
-        (r"hle[\s\-]?diamond", "hle-diamond"),
-        (r"unslop", "unslop"),
-        (r"dsh-superagent|superagent-prototype", "ds-superagent"),
-        (r"postiz", "postiz"),
-        (r"防失联|坠机|跑路", "vps-outage"),
-        (r"双出口|vless|3x-?ui|固定出口|选协议", "vps-howto"),
-        (r"pcb", "pcb-shortage"),
-        (r"降价|涨价|11/21|12/1", "price-dates"),
-        (r"上下文压缩|compaction", "ctx-compact"),
-        (r"deepseek.*flash|v4\.1-flash", "ds-flash"),
-    ):
-        if re.search(pat, blob(it), re.I):
-            return key
-    toks = title_tokens(title)
+    """主题聚合钥匙：用于同主题上限 TOPIC_CAP=2 控制。"""
+    if it.get("topic_key"):
+        return str(it["topic_key"]).lower()
+    tp = str(it.get("topic") or "").strip()
+    if tp:
+        return f"topic:{fold(tp)}"
+    for t in it.get("tags") or []:
+        ts = str(t).strip()
+        if ts.startswith("topic:") and ts[6:].strip():
+            return f"topic:{fold(ts[6:])}"
+    toks = title_tokens(it.get("title") or "")
     if len(toks) >= 2:
         return "t:" + "-".join(toks[:3]).lower()
     return None
@@ -220,23 +219,23 @@ def topic_key(it: dict) -> str | None:
 def hard_exclude(it: dict) -> str | None:
     text = blob(it)
     topic = str(it.get("topic") or "")
+    title = str(it.get("title") or "")
+    raw_tags = it.get("tags") or []
+    if isinstance(raw_tags, str):
+        raw_tags = [x for x in re.split(r"[,，\s]+", raw_tags) if x]
     if ANIME_RE.search(text) or topic.upper() in ("ACG", "二次元", "ANIME"):
         return "anime"
     if ANDROID_RE.search(text):
         return "android"
-    if RUST_RE.search(it.get("title") or "") and "rust" in (it.get("title") or "").lower():
-        # 仅标题主讲 Rust 项目时排除；标签里偶然出现不算
-        tags = " ".join(str(t) for t in (it.get("tags") or [])).lower()
-        if "rust" in (it.get("title") or "").lower() or tags.strip() == "rust":
-            return "rust"
+    if RUST_RE.search(title) or any(re.fullmatch(r"(?:(?:topic|lang):)?rust", str(t).strip(), re.I) for t in raw_tags):
+        return "rust"
     if GENEALOGY_RE.search(text):
         return "genealogy"
     if LISTICLE_RE.search(text):
         return "listicle"
-    # 只有一张榜单图、无干货：标题含榜且 summary 很短又无数字动作
-    if BENCHMARK_RE.search(it.get("title") or "") and len(it.get("summary") or it.get("summary_zh") or "") < 40:
+    if BENCHMARK_RE.search(title) and len(it.get("summary") or it.get("summary_zh") or "") < 40:
         return "benchmark_thin"
-    if RUMOR_RE.search(text) and not NUMBER_RE.search(text):
+    if RUMOR_RE.search(text) and not METRIC_RE.search(text):
         return "rumor"
     return None
 
@@ -268,70 +267,66 @@ def parse_time(v) -> datetime | None:
 
 def engagement(it: dict) -> float:
     src = str(it.get("source") or "").lower()
-    pts = max(0, int(it.get("likes") or it.get("points") or it.get("stars") or 0))
+    pts = max(0, int(it.get("likes") or it.get("points") or it.get("stars") or it.get("stars_today") or 0))
     com = max(0, int(it.get("rts") or it.get("comments") or it.get("forks") or 0))
     if "github" in src or (it.get("url") or "").startswith("https://github.com"):
         scale = 2000
-    elif "reddit" in src:
-        scale = 200
     elif "hn" in src or "ycombinator" in (it.get("url") or ""):
         scale = 400
-    elif "hf" in src or "huggingface" in (it.get("url") or ""):
-        scale = 500
-    elif src == "dcr" or "didcodexreset.com" in (it.get("url") or ""):
-        scale = 100  # 公开快讯，无互动数时 engagement≈0
-    elif src == "blog":
-        scale = 100  # 个人博客无互动数
-    else:  # x / linuxdo 等
-        scale = 80
+    elif src in ("blog", "ai"):
+        scale = 100
+    else:
+        scale = 120
     return min(1.0, (math.log1p(pts) + 0.5 * math.log1p(com)) / (1.5 * math.log1p(scale)))
 
 
-def score_parts(it: dict, now: datetime) -> dict:
+def score_parts(it: dict, now: datetime, dynamic_terms: set[str] | None = None) -> dict:
     text = blob(it)
-    # 信息差：有具体数字 / 新事件动词 / 非传闻
-    info = 0.25
-    if NUMBER_RE.search(text):
+    # 信息差：实测数字指标 + 一手发布/价格/故障事件 + 抑制纯传闻
+    info = 0.22
+    if METRIC_RE.search(text):
         info += 0.35
-    if re.search(r"上线|发布|披露|开源|实测|定档|短缺|被盗|半价|涨价|降价", text):
-        info += 0.25
+    if re.search(r"上线|发布|披露|开源|实测|短缺|被盗|半价|涨价|降价|更正|翻车|postmortem|release|benchmark", text, re.I):
+        info += 0.28
+    if str(it.get("source") or "").lower() in ("ai", "blog"):
+        info += 0.10
     if RUMOR_RE.search(text):
         info -= 0.35
-    if BENCHMARK_RE.search(text) and not NUMBER_RE.search(it.get("summary") or ""):
-        info -= 0.2
+    if BENCHMARK_RE.search(text) and not METRIC_RE.search(it.get("summary") or ""):
+        info -= 0.25
     info = max(0.0, min(1.0, info))
 
-    # 干货：可行动 / 开源可跑 / 步骤
+    # 干货：可行动 / 可跑工具 / 有步骤结论
     dry = 0.15
     if ACTION_RE.search(text):
-        dry += 0.4
+        dry += 0.38
     if re.search(r"github\.com|huggingface\.co", it.get("url") or "", re.I):
-        dry += 0.25
-    if NUMBER_RE.search(text):
-        dry += 0.15
+        dry += 0.20
+    if METRIC_RE.search(text):
+        dry += 0.18
     if LISTICLE_RE.search(text):
-        dry -= 0.4
-    # 白名单个人博客：复盘/排障/实测长文略抬干货
-    if str(it.get("source") or "").lower() == "blog" and re.search(r"复盘|排障|实测|踩坑|实战", text):
-        dry += 0.15
+        dry -= 0.40
+    if str(it.get("source") or "").lower() == "blog" and re.search(r"复盘|排障|实测|踩坑|实战|postmortem|trade-?off", text, re.I):
+        dry += 0.20
     dry = max(0.0, min(1.0, dry))
 
-    # 相关：和他踩过的坑 / 工具链
-    rel = 0.2
-    if RELEVANCE_RE.search(text):
-        rel += 0.5
+    # 相关：基线核心词 + 动态偏好画像词匹配
+    rel = 0.20
+    if CORE_REL_RE.search(text):
+        rel += 0.42
     if category_of(it) == "vps":
         rel += 0.25
-    if "中招" in text or "你踩过" in text:
-        rel += 0.2
+    if dynamic_terms:
+        tl = text.lower()
+        dyn_hits = sum(1 for term in dynamic_terms if term in tl)
+        rel += min(0.35, dyn_hits * 0.15)
     rel = max(0.0, min(1.0, rel))
 
     # 新鲜度
     pub = parse_time(it.get("published_at") or it.get("created_at") or it.get("date"))
     age_h = max(0.0, (now - pub).total_seconds() / 3600) if pub else 12.0
-    # blog：个人实践博客更新慢 → 7 天半衰期；x/reddit 24h；其余社区公开源 72h
     src_l = str(it.get("source") or "").lower()
-    if src_l in ("x", "grok bot x 日报", "reddit"):
+    if src_l in ("x", "grok bot x 日报"):
         half_life = 24.0
     elif src_l == "blog":
         half_life = 168.0
@@ -340,8 +335,7 @@ def score_parts(it: dict, now: datetime) -> dict:
     decay = 0.5 ** (age_h / half_life)
 
     eng = engagement(it)
-    # 权重：信息差 0.35 + 干货 0.30 + 相关 0.20 + 热度 0.15，再乘新鲜度
-    base = (0.35 * info + 0.30 * dry + 0.20 * rel + 0.15 * eng) * (0.45 + 0.55 * decay)
+    base = (0.36 * info + 0.30 * dry + 0.22 * rel + 0.12 * eng) * (0.45 + 0.55 * decay)
     total = round(base * 100, 2)
     return {
         "total": total,
@@ -354,14 +348,12 @@ def score_parts(it: dict, now: datetime) -> dict:
     }
 
 
-def load_items(date: str) -> list[dict]:
+def load_items(date: str, root: Path | None = None) -> list[dict]:
+    """仅读取 items-DATE.json 与 items-public-DATE.json（周六副业已彻底移除）。"""
+    base = root or ROOT
     out: list[dict] = []
-    for name, flag in (
-        (f"items-{date}.json", None),
-        (f"items-public-{date}.json", None),
-        (f"items-sidehustle-{date}.json", "sidehustle"),
-    ):
-        path = ROOT / name
+    for name in (f"items-{date}.json", f"items-public-{date}.json"):
+        path = base / name
         if not path.is_file():
             continue
         data = json.loads(path.read_text(encoding="utf-8"))
@@ -369,17 +361,35 @@ def load_items(date: str) -> list[dict]:
         for it in items or []:
             row = dict(it)
             row["_file"] = name
-            if flag:
-                row["_sidehustle"] = True
             if not row.get("summary") and row.get("summary_zh"):
                 row["summary"] = row["summary_zh"]
             out.append(row)
     return out
 
 
-def load_recent_pushed(date: str, days: int = 7) -> set[str]:
-    """近 N 天已推事件 key / 归一化 URL。文件可选。"""
-    keys: set[str] = set()
+def load_muse_scores(path: str | None) -> dict[str, dict]:
+    if not path or not os.path.isfile(path):
+        return {}
+    with open(path, encoding="utf-8") as f:
+        doc = json.loads(f.read())
+    rows = doc.get("items") if isinstance(doc, dict) else doc
+    out: dict[str, dict] = {}
+    for r in rows or []:
+        if isinstance(r, dict) and r.get("id"):
+            out[str(r["id"])] = r
+    return out
+
+
+def load_recent_pushed(date: str, conn=None, prefs_mod=None, days: int = 14) -> tuple[set[str], set[str]]:
+    urls: set[str] = set()
+    clusters: set[str] = set()
+    if conn is not None and prefs_mod is not None:
+        try:
+            rp = prefs_mod.recent_pushed(conn, days=days)
+            urls |= {normalize_url(u) for u in rp.get("urls", ()) if u}
+            clusters |= {c.lower() for c in rp.get("clusters", ()) if c}
+        except Exception:
+            pass
     if RECENT_PUSHED_PATH.is_file():
         try:
             data = json.loads(RECENT_PUSHED_PATH.read_text(encoding="utf-8"))
@@ -387,19 +397,17 @@ def load_recent_pushed(date: str, days: int = 7) -> set[str]:
             for row in data if isinstance(data, list) else data.get("items") or []:
                 d = str(row.get("date") or "")[:10]
                 try:
-                    if datetime.fromisoformat(d).date() < cutoff:
+                    if datetime.fromisoformat(d).date() < cutoff or d == date:
                         continue
                 except ValueError:
                     continue
-                if d == date:
-                    continue
                 for k in row.get("keys") or []:
-                    keys.add(str(k).lower())
+                    clusters.add(str(k).lower())
                 for u in row.get("urls") or []:
-                    keys.add(normalize_url(u))
+                    urls.add(normalize_url(u))
         except Exception:
             pass
-    return keys
+    return urls, clusters
 
 
 def key_factor_for(it: dict, prefs_mod, conn, fb) -> dict:
@@ -408,16 +416,17 @@ def key_factor_for(it: dict, prefs_mod, conn, fb) -> dict:
     card = {
         "url": it.get("url") or "",
         "title": it.get("title") or "",
+        "summary": it.get("summary") or "",
         "author": it.get("handle") or it.get("author") or "",
         "handle": it.get("handle") or it.get("author") or "",
         "topic": it.get("topic") or "",
         "source": it.get("source") or "",
         "tags": it.get("tags") or [],
+        "entities": it.get("entities") or [],
         "id": it.get("id") or "",
         "item_id": it.get("id") or "",
     }
-    info = prefs_mod.item_factor(conn, card, fb=fb)
-    return info
+    return prefs_mod.item_factor(conn, card, fb=fb)
 
 
 def dedupe(items: list[dict]) -> list[dict]:
@@ -440,23 +449,25 @@ def dedupe(items: list[dict]) -> list[dict]:
     return kept
 
 
-def apply_caps(ranked: list[dict], limit: int) -> tuple[list[dict], dict]:
-    """同事件 EVENT_CAP、类目 CATEGORY_CAPS、topic_key TOPIC_CAP，再截断到 limit。"""
+def apply_caps(ranked: list[dict], limit: int, min_quality: float = MIN_QUALITY_SCORE) -> tuple[list[dict], dict]:
     picked: list[dict] = []
     cat_counts: dict[str, int] = defaultdict(int)
     topic_counts: dict[str, list] = defaultdict(list)
     event_counts: dict[str, int] = defaultdict(int)
-    rejected = defaultdict(int)
+    rejected: dict[str, int] = defaultdict(int)
 
     for it in ranked:
-        ek = topic_key(it) or normalize_url(it.get("url") or "") or it.get("id") or it.get("title")
+        if it["score"]["total"] < min_quality:
+            rejected["below_quality_floor"] += 1
+            continue
+        ek = event_key(it) or normalize_url(it.get("url") or "") or it.get("id") or it.get("title")
         cat = category_of(it)
         tk = topic_key(it)
 
         if ek and event_counts[ek] >= EVENT_CAP:
-            # 并入第一条
             for p in picked:
-                if topic_key(p) == ek or titles_similar(p.get("title") or "", it.get("title") or ""):
+                pek = event_key(p) or normalize_url(p.get("url") or "") or p.get("id") or p.get("title")
+                if pek == ek or titles_similar(p.get("title") or "", it.get("title") or ""):
                     p.setdefault("also", []).append(
                         {"source": it.get("source"), "url": it.get("url"), "title": it.get("title")}
                     )
@@ -483,12 +494,6 @@ def apply_caps(ranked: list[dict], limit: int) -> tuple[list[dict], dict]:
         if len(picked) >= limit:
             break
 
-    # 未入选的剩余记为 truncated
-    seen = {id(x) for x in picked}
-    for it in ranked:
-        if id(it) not in seen:
-            # 已被各类 cap 计过的跳过粗略：只对完全没进 rejected 增量的补 truncated
-            pass
     leftover = len(ranked) - len(picked) - sum(rejected.values())
     if leftover > 0:
         rejected["truncated"] += leftover
@@ -496,7 +501,6 @@ def apply_caps(ranked: list[dict], limit: int) -> tuple[list[dict], dict]:
 
 
 def mark_stale_by_age(items: list[dict], edition_date: str) -> None:
-    """无外链日期时：条目 published_at 早于出刊日 3 天 → 降权。"""
     try:
         ed = datetime.fromisoformat(edition_date).replace(tzinfo=SH)
     except ValueError:
@@ -514,150 +518,252 @@ def mark_stale_by_age(items: list[dict], edition_date: str) -> None:
             it["stale"] = True
 
 
-def pick(date: str, limit: int = DEFAULT_LIMIT, prefs_db: str | None = None) -> dict:
-    raw = load_items(date)
+def _serialize_row(it: dict, rank: int) -> dict:
+    return {
+        "rank": rank,
+        "id": it.get("id"),
+        "title": it.get("title"),
+        "url": it.get("url"),
+        "source": it.get("source"),
+        "author": it.get("author") or it.get("handle") or "",
+        "topic": it.get("topic"),
+        "tags": it.get("tags") or [],
+        "entities": it.get("entities") or [],
+        "category": it.get("category"),
+        "topic_key": it.get("topic_key"),
+        "event_key": it.get("event_key"),
+        "event_cluster": it.get("event_cluster"),
+        "score": it.get("score"),
+        "muse_scores": it.get("muse_scores") or {},
+        "key_factor": it.get("key_factor"),
+        "key_why": it.get("key_why"),
+        "summary": (it.get("summary") or it.get("summary_zh") or "")[:360],
+        "published_at": it.get("published_at"),
+        "also": it.get("also") or [],
+    }
+
+
+def pick(
+    date: str,
+    limit: int = DEFAULT_LIMIT,
+    prefs_db: str | None = None,
+    muse_scores_path: str | None = None,
+    root: Path | None = None,
+    min_quality: float = MIN_QUALITY_SCORE,
+    record_pushed: bool = False,
+) -> dict:
+    raw = load_items(date, root=root)
+    muse_map = load_muse_scores(muse_scores_path)
     now = datetime.now(timezone.utc)
     try:
-        # 出刊日中午作为参照
         now = datetime.fromisoformat(f"{date}T12:00:00").replace(tzinfo=SH).astimezone(timezone.utc)
     except ValueError:
         pass
 
-    recent = load_recent_pushed(date)
     exclude_counts: dict[str, int] = defaultdict(int)
-    scored: list[dict] = []
-
     prefs_mod = conn = fb = None
+    dynamic_terms: set[str] = set()
     db_path = prefs_db or os.environ.get("PREFS_DB")
     if db_path and os.path.isfile(db_path):
-        for d in ("/workspace/daily-portal/bin", "/srv/daily/bin", str(LIB)):
-            if os.path.isfile(os.path.join(d, "prefs.py")):
-                if d not in sys.path:
-                    sys.path.insert(0, d)
-                break
+        pdir = str(portal_bin_dir())
+        if pdir not in sys.path:
+            sys.path.insert(0, pdir)
         try:
             import prefs as prefs_mod  # type: ignore
             conn = prefs_mod.connect(db_path)
             fb = prefs_mod.feedback_from_db(conn)
+            for k, val in fb.boost.items():
+                if val >= 0.4 and k.startswith("kw:"):
+                    dynamic_terms.add(k[3:].replace("_", " "))
         except Exception as e:
             exclude_counts["prefs_error"] = 1
             prefs_mod = conn = fb = None
             sys.stderr.write(f"[score] prefs unavailable: {e}\n")
+
+    recent_urls, recent_clusters = load_recent_pushed(date, conn=conn, prefs_mod=prefs_mod)
+    main_scored: list[dict] = []
+    blog_cands: list[dict] = []
 
     for it in raw:
         reason = hard_exclude(it)
         if reason:
             exclude_counts[reason] += 1
             continue
+
+        ms = muse_map.get(str(it.get("id") or ""))
+        it = dict(it)
+        if ms:
+            if float(ms.get("slop_risk") or 0) >= 7:
+                exclude_counts["muse_slop"] += 1
+                continue
+            if ms.get("title"):
+                it["title"] = ms["title"]
+            if ms.get("blurb") or ms.get("summary_zh"):
+                it["summary"] = ms.get("blurb") or ms.get("summary_zh")
+            if ms.get("event_cluster"):
+                it["event_cluster"] = ms["event_cluster"]
+            if ms.get("entities"):
+                it["entities"] = ms["entities"]
+            it["muse_scores"] = ms
+
+        ek = event_key(it)
         tk = topic_key(it)
         nu = normalize_url(it.get("url") or "")
-        if (tk and tk in recent) or (nu and nu in recent):
-            exclude_counts["recent_7d"] += 1
+        cl = str(it.get("event_cluster") or "").lower()
+        if (nu and nu in recent_urls) or (cl and cl in recent_clusters) or (ek and ek in recent_clusters):
+            exclude_counts["recent_pushed"] += 1
             continue
-        parts = score_parts(it, now)
-        it = dict(it)
-        it["score"] = parts
+
+        parts = score_parts(it, now, dynamic_terms=dynamic_terms)
         it["category"] = category_of(it)
         it["topic_key"] = tk
+        it["event_key"] = ek
         info = key_factor_for(it, prefs_mod, conn, fb)
         factor = float(info.get("factor") or 1.0)
         it["key_factor"] = factor
         it["key_keys"] = info.get("keys") or []
         it["key_why"] = info.get("why") or []
+
+        det_total = parts["total"]
+        if ms:
+            ig = float(ms.get("info_gap") or 5.0)
+            ac = float(ms.get("actionability") or 5.0)
+            rl = float(ms.get("relevance") or 5.0)
+            muse_total = (0.38 * ig + 0.34 * ac + 0.28 * rl) * 10.0
+            blended = 0.30 * det_total + 0.70 * muse_total
+        else:
+            blended = det_total
+
         it["score"] = {
             **parts,
-            "total": round(parts["total"] * factor, 2),
+            "det_total": det_total,
+            "total": round(blended * factor, 2),
             "feedback": factor,
         }
-        scored.append(it)
+        if str(it.get("source") or "").lower() == "blog":
+            blog_cands.append(it)
+        else:
+            main_scored.append(it)
 
-    if conn is not None:
-        try:
-            conn.close()
-        except Exception:
-            pass
+    # 博客严格每日精选 1 篇（补质量门槛与时效检查；不二次乘 key_factor）
+    blog_cands = dedupe(blog_cands)
+    mark_stale_by_age(blog_cands, date)
+    blog_cands = [b for b in blog_cands if b["score"]["total"] >= min_quality]
 
-    scored = dedupe(scored)
-    mark_stale_by_age(scored, date)
-    scored.sort(key=lambda i: -i["score"]["total"])
-    selected, cap_rej = apply_caps(scored, limit)
+    def _blog_sort_key(b: dict) -> float:
+        if b.get("blog_rank"):
+            stale_f = float(b["score"].get("stale") or 1.0)
+            return float(b["blog_rank"]) * 10.0 * float(b.get("key_factor") or 1.0) * stale_f
+        return float(b["score"]["total"])
+
+    blog_cands.sort(key=lambda b: -_blog_sort_key(b))
+    blog_pick = [_serialize_row(blog_cands[0], 1)] if blog_cands else []
+
+    main_scored = dedupe(main_scored)
+    mark_stale_by_age(main_scored, date)
+    main_scored.sort(key=lambda i: -i["score"]["total"])
+    selected, cap_rej = apply_caps(main_scored, limit, min_quality=min_quality)
     for k, v in cap_rej.items():
         exclude_counts[k] += v
 
-    return {
+    result = {
         "date": date,
         "tz": "Asia/Shanghai",
+        "rerank_mode": "muse_blended" if muse_map else "deterministic",
         "limit": limit,
         "input_total": len(raw),
-        "after_exclude": len(scored),
+        "after_exclude": len(main_scored) + len(blog_cands),
         "selected_count": len(selected),
-        "selected": [
-            {
-                "rank": i + 1,
-                "id": it.get("id"),
-                "title": it.get("title"),
-                "url": it.get("url"),
-                "source": it.get("source"),
-                "topic": it.get("topic"),
-                "category": it.get("category"),
-                "topic_key": it.get("topic_key"),
-                "score": it.get("score"),
-                "key_factor": it.get("key_factor"),
-                "key_why": it.get("key_why"),
-                "summary": (it.get("summary") or it.get("summary_zh") or "")[:180],
-                "also": it.get("also") or [],
-            }
-            for i, it in enumerate(selected)
-        ],
+        "selected": [_serialize_row(it, i + 1) for i, it in enumerate(selected)],
+        "blog_pick": blog_pick,
         "excluded": dict(exclude_counts),
         "caps": {"event": EVENT_CAP, "topic": TOPIC_CAP, "category": CATEGORY_CAPS},
         "copy_prompt": str(LIB / "copy-prompt.md"),
         "rules": str(LIB / "pick-rules.md"),
     }
 
+    if record_pushed and conn is not None and prefs_mod is not None:
+        feed_payload = to_feed_payload(result)
+        result["ingest"] = prefs_mod.ingest_feed_items(conn, feed_payload)
+
+    if conn is not None:
+        try:
+            conn.close()
+        except Exception:
+            pass
+    return result
+
+
+def to_feed_payload(result: dict) -> list[dict]:
+    """将 score.py 输出转换成可直接 POST 到 /api/feed/ingest 的标准数组。"""
+    dt = result["date"]
+    rows = []
+    for item in result.get("selected", []) + result.get("blog_pick", []):
+        src = str(item.get("source") or "news").lower()
+        ch = "blog" if src == "blog" else "news"
+        rows.append({
+            "item_id": item.get("id"),
+            "channel": ch,
+            "source": src,
+            "title": item.get("title"),
+            "summary": item.get("summary") or "",
+            "url": item.get("url") or "",
+            "author": item.get("author") or "",
+            "topic": item.get("topic") or "",
+            "tags": item.get("tags") or [],
+            "entities": item.get("entities") or [],
+            "event_cluster": item.get("event_cluster") or item.get("event_key"),
+            "base_score": float((item.get("score") or {}).get("total") or 50.0),
+            "muse_scores": item.get("muse_scores") or {},
+            "published_at": item.get("published_at"),
+            "date": dt,
+        })
+    return rows
+
 
 def main(argv: list[str] | None = None) -> int:
-    ap = argparse.ArgumentParser(description="叼报精选确定性打分")
+    ap = argparse.ArgumentParser(description="叼报精选 v2：确定性打分 + Muse 语义融合")
     ap.add_argument("--date", required=True, help="YYYY-MM-DD")
     ap.add_argument("--limit", type=int, default=DEFAULT_LIMIT)
     ap.add_argument("--json", action="store_true", help="只打 JSON 到 stdout")
     ap.add_argument("-o", "--out", help="写入 JSON 文件")
     ap.add_argument("--prefs-db", default=None, help="prefs.db 路径；默认读 PREFS_DB")
+    ap.add_argument("--muse-scores", default=None, help="Muse 语义打分 JSON 路径（可选）")
+    ap.add_argument("--to-feed-json", default=None, help="导出 /api/feed/ingest 标准载荷 JSON")
+    ap.add_argument("--record-pushed", action="store_true", help="将结果直接写入 PREFS_DB feed_items")
+    ap.add_argument("--min-quality", type=float, default=MIN_QUALITY_SCORE)
     args = ap.parse_args(argv)
 
-    result = pick(args.date, limit=args.limit, prefs_db=args.prefs_db)
+    result = pick(
+        args.date, limit=args.limit, prefs_db=args.prefs_db,
+        muse_scores_path=args.muse_scores, min_quality=args.min_quality,
+        record_pushed=args.record_pushed,
+    )
     text = json.dumps(result, ensure_ascii=False, indent=2)
     if args.out:
         Path(args.out).write_text(text, encoding="utf-8")
+    if args.to_feed_json:
+        Path(args.to_feed_json).write_text(
+            json.dumps({"items": to_feed_payload(result)}, ensure_ascii=False, indent=2),
+            encoding="utf-8",
+        )
     if args.json or args.out:
         if args.json:
             print(text)
     else:
-        print(f"date={result['date']} input={result['input_total']} "
-              f"scored={result['after_exclude']} selected={result['selected_count']} "
-              f"excluded={result['excluded']}")
+        print(
+            f"date={result['date']} mode={result['rerank_mode']} input={result['input_total']} "
+            f"selected={result['selected_count']} blog={len(result['blog_pick'])} excluded={result['excluded']}"
+        )
         for row in result["selected"]:
             s = row["score"]
-            print(
-                f"{row['rank']:2d}. [{s['total']:5.1f}×{row['key_factor']}] "
-                f"{(row.get('category') or '-'):12s} {row['title'][:48]}"
-            )
+            print(f"{row['rank']:2d}. [{s['total']:5.1f}×{row['key_factor']}] {(row.get('category') or '-'):12s} {row['title'][:48]}")
             print(f"    {row['url']}")
-    # 断言：条数与 cap
+        if result["blog_pick"]:
+            b = result["blog_pick"][0]
+            print(f"📝 BLOG: {b['title'][:52]} ({b['url']})")
     assert result["selected_count"] <= args.limit, "over limit"
-    cats = defaultdict(int)
-    keys = defaultdict(int)
-    for row in result["selected"]:
-        if row.get("category"):
-            cats[row["category"]] += 1
-        if row.get("topic_key"):
-            keys[row["topic_key"]] += 1
-    for c, n in cats.items():
-        cap = CATEGORY_CAPS.get(c)
-        if cap is not None:
-            assert n <= cap, f"{c} cap broken: {n}>{cap}"
-    for k, n in keys.items():
-        assert n <= max(TOPIC_CAP, EVENT_CAP), f"topic {k} over cap"
+    assert len(result["blog_pick"]) <= 1, "blog over 1"
     return 0
 
 

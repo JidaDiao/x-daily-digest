@@ -7,10 +7,9 @@
 ## 原则
 
 - 硬规则以 `src/digests/lib/pick-rules.md` 和库里的 **manual 记忆**为准。
-- 钥匙是 `repo:` / `x:@` / `sub:` / `feed:` / `site:` / `kw:`，不是「AI」「VPS」这种大话题。
-- `dismiss`（收起）不算负反馈；只有 dislike / unfav / 低星才少推。
-- 少推 −25%/次、多推 +8%/次、30 天半衰期；地板 0.4，多推帽 +30%。
-- `score.py` 通过 `prefs.item_factor` / `apply_key_factors` 乘钥匙 factor。
+- 钥匙是 `repo:` / `x:@` / `sub:` / `feed:` / `site:` / `kw:` / `design_site:` / `design_kind:` / `design_tag:`。
+- 惩罚与加权 v2：`PENALTY_PER=0.35`, `PENALTY_FLOOR=0.12`, `BOOST_PER=0.15`, `BOOST_CAP=0.65`, `DISLIKE_WEIGHT=0.85`；支持结构化原因（`author_mute` 单次免门控强降权、`not_interested` 单次免门控生效）、`unvote` 撤销归并、轻量隐式信号（`dwell` / `interact` / `quick_skip`）。
+- 信息流核心接口：`GET /api/feed`、`POST /api/feed/ingest`、`GET /api/preference-brief`、`GET /api/signals/state`、`GET /api/theme/current`、`POST /api/theme/weekly`。
 
 常用 CLI（在 VPS 上，或 `PREFS_DB=/srv/daily/data/prefs.db`）：
 
@@ -29,11 +28,13 @@ PREFS_DB=/srv/daily/data/prefs.db python3 /srv/daily/bin/pref-summary.py
 python3 src/digests/lib/pref-summary.py
 ```
 
-## Schema（schema_version = 5）
+## Schema（schema_version = 6）
 
-`SOURCE_TYPES`：news, design, github, chat, manual, hf, hn, reddit, linuxdo, dcr, blog
+`SOURCE_TYPES`：news, design, github, chat, manual, hf, hn, reddit, linuxdo, dcr, blog, ai
 
-`ACTIONS`：like, dislike, fav, unfav, read, open, rate, skip, star, bookmark, submit, comment, follow, upvote, dismiss
+`ACTIONS`：like, dislike, unvote, fav, unfav, read, open, rate, skip, star, bookmark, submit, comment, follow, upvote, dismiss, dwell, interact, quick_skip
+
+核心新增表：`feed_items`（持久内容池）、`user_impressions`（曝光与停留时长）、`weekly_themes`（每周主题皮肤）。
 
 表：
 
