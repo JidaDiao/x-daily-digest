@@ -1,9 +1,9 @@
 import json, os, re, base64, hashlib, html, time, zipfile, datetime
-ROOT = "/srv/daily"
-SITE = ROOT + "/site"
-DATA = ROOT + "/data"
-FAV = ROOT + "/favorites"
-WWW = ROOT + "/www"
+ROOT = os.environ.get("DAILY_ROOT", "/srv/daily")
+SITE = os.environ.get("DAILY_SITE_DIR", ROOT + "/site")
+DATA = os.environ.get("DAILY_DATA_DIR", ROOT + "/data")
+FAV = os.environ.get("DAILY_FAV_DIR", ROOT + "/favorites")
+WWW = os.environ.get("DAILY_WWW_DIR", ROOT + "/www")
 STORE = DATA + "/feedback.json"
 LIB = DATA + "/library.json"
 TOKENS = DATA + "/design-tokens.json"
@@ -14,9 +14,46 @@ def load(p, d):
     except Exception: return d
 
 def save(p, obj):
-    tmp = p + ".tmp"
-    with open(tmp, "w", encoding="utf-8") as f: json.dump(obj, f, ensure_ascii=False, indent=1)
+    tmp = f"{p}.tmp.{os.getpid()}"
+    with open(tmp, "w", encoding="utf-8") as f:
+        json.dump(obj, f, ensure_ascii=False, indent=1)
     os.replace(tmp, p)
+
+
+def find_themes_dir(base_file=None):
+    here = os.path.dirname(os.path.abspath(base_file or __file__))
+    cands = []
+    env = os.environ.get("DAILY_THEMES_DIR")
+    if env:
+        cands.append(env)
+    cands.extend([
+        os.path.abspath(os.path.join(here, "..", "web", "themes")),
+        os.path.abspath(os.path.join(here, "..", "www", "themes")),
+        os.path.abspath(os.path.join(here, "themes")),
+    ])
+    for p in cands:
+        if p and os.path.isdir(p):
+            return p
+    return None
+
+
+def find_feed_template(base_file=None):
+    here = os.path.dirname(os.path.abspath(base_file or __file__))
+    cands = []
+    env = os.environ.get("DAILY_FEED_TEMPLATE")
+    if env:
+        cands.append(env)
+    cands.extend([
+        os.path.abspath(os.path.join(here, "..", "web", "feed.html")),
+        os.path.abspath(os.path.join(here, "..", "www", "feed.html")),
+        os.path.abspath(os.path.join(here, "feed.html")),
+        os.path.abspath(os.path.join(WWW, "feed.html")),
+        os.path.abspath(os.path.join(here, "portal.html")),
+    ])
+    for p in cands:
+        if p and os.path.isfile(p):
+            return p
+    return None
 
 def slug(date, site):
     a = re.sub(r"[^a-z0-9]+", "-", site.lower()).strip("-")[:40] or "item"

@@ -3,13 +3,24 @@
 检查横向溢出（scrollWidth==视口宽，.marquee/.track/[data-scroll-x] 内部除外）、pageerror、视频属性；
 截全页长图到 /tmp/design-check-<w>.png。外面请套 timeout -k 5 120。退出码 0 过、2 不过。"""
 import sys,asyncio,os
+from pathlib import Path
 from playwright.async_api import async_playwright
+
+_SRC_ROOT = Path(__file__).resolve().parents[2]
+if str(_SRC_ROOT) not in sys.path:
+    sys.path.insert(0, str(_SRC_ROOT))
+from dd_common.paths import find_chrome_executable
+
 f=os.path.abspath(sys.argv[1]);bad=[]
 JS='''w=>{const o=[];document.querySelectorAll('body *').forEach(e=>{if(e.closest('.marquee,.track,[data-scroll-x],.nav'))return;const r=e.getBoundingClientRect();if(r.width&&(r.right>w+1||r.left<-1)&&getComputedStyle(e).position!=='fixed')o.push((e.className||e.tagName)+'@'+Math.round(r.right))});
 return {sw:document.documentElement.scrollWidth,over:o.slice(0,8),vids:[...document.querySelectorAll('video')].map(v=>[v.muted,v.loop,v.playsInline,v.preload])}}'''
 async def main():
     async with async_playwright() as p:
-        b=await p.chromium.launch(executable_path='/usr/bin/google-chrome',args=['--no-sandbox','--disable-gpu'])
+        exe = find_chrome_executable()
+        kw = {'args': ['--no-sandbox', '--disable-gpu']}
+        if exe:
+            kw['executable_path'] = exe
+        b = await p.chromium.launch(**kw)
         for w,h in((390,844),(360,740)):
             pg=await b.new_page(viewport={'width':w,'height':h},has_touch=True,is_mobile=True)
             errs=[];pg.on('pageerror',lambda e:errs.append(str(e)))

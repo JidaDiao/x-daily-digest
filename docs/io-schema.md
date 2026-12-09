@@ -32,41 +32,19 @@
 
 ## 2. 公开源 `items-public-DATE.json`
 
-由 `src/daily-portal/collectors/collect.py` 写出。
+由 `src/daily-portal/collectors/collect.py` 并发抓取写出。
 
-顶层：`date, issue, source, generated, profile_used, status, items`。
-
-`status` 按来源：`ok / fetched / picked / skipped / error / secs`。
-
-`items[].source` 取值：`github` | `hf` | `hn` | `linuxdo` | `reddit` | `dcr` | `blog`。
-
-共用字段：`id, title, url, summary, summary_en, summary_zh, tags, author, pick, match`。
-
-补充字段：
-
-| 来源 | 额外字段 |
-|---|---|
-| github | `stars`, `via`（trending / search-new） |
-| hf | `likes`, `upvotes`, `via` |
-| hn | `points`, `comments`, `discuss` |
-| dcr | `published_at`, `via=rss` |
-| blog | `site`, `published_at`, `blog_rank`, `think_score`, `think_why`, `via` |
+`items[].source` 取值：`github` | `hn` | `ai` | `blog` | `linuxdo`（优雅跳过）。
 
 约束：
+- **blog**：`feeds-blog.json` 93 站白名单，相关性门控拦截非技术文，每日严格精选 **1 篇**（不达标宁空不凑）。
+- **ai**：`sources.yaml` `ai_feeds` 定义的一手官方工程/AI 源。
+- **hn**：Hacker News Top + Show HN 高赞贴。
 
-- 社区简介必须是中文：写在 `summary_zh`（构建时会覆盖 `summary`，英文留在 `summary_en`）。缺汉字会让 `build_daily.py` 报错。
-- blog：`feeds-blog.json` 白名单，每站每天最多 1 条，总量通常 1–2（推送展示 1–3）。`id` 形如 `blog:<site>/<slug>`。
-- dcr：Did Codex Reset 中文 RSS `https://didcodexreset.com/rss/news.xml?lang=zh-CN`，`id` 形如 `dcr:<hex>`。
+## 3. 持久内容池 `POST /api/feed/ingest`
 
-选择逻辑概要：调 VPS `GET /api/profile` 取 exploit/explore；轮转取约 16 条 exploit + 4 条 explore；每源 ≤5（blog ≤2），总数 ≤20。
-
-## 3. 周六副业 `items-sidehustle-DATE.json`
-
-顶层常见字段：`date, source, group, note, items, alternates`。
-
-每条：`id`（如 `sh-YYYYMMDD-N`）、`title`、`url`、`summary`（含合规提醒，如需要）。
-
-没有这个文件 = 当天无副业，不是故障。
+由 Muse（或 `score.py --to-feed-json` / `collect.py --ingest-fallback`）写入 `prefs.db.feed_items`，详见 [muse-protocol.md](muse-protocol.md)。
+（注：周六副业 `items-sidehustle-DATE.json` 已自 v2.0 起彻底移除。）
 
 ## 4. 打分输出 `/tmp/pick-DATE.json`
 

@@ -1,0 +1,65 @@
+# DiaoDaily 设计灵感 2.0 · 多源灵感池配置
+# 规则（2026-12-10 起）：每日固定 10 条，包含 Web / macOS 可交互 Live Demo 与 App Mobbin 原图/原视频，
+# 不限定各品类具体配额，30 天站点冷却，优先从个人 Mobbin Collections 与高信噪比独立设计站取料。
+
+cooldown_days: 30
+daily_target: 10
+
+sources:
+  mobbin:
+    priority: 1
+    kinds: [App, Web, macOS]
+    prefer_collections: true
+    notes: "优先读取用户 Mobbin Collections（mobbin list_collections / get_collection_contents），其次按交互流/高颜值卡片搜索。"
+    queries:
+      - "bottom sheet modal with grabber and action buttons"
+      - "onboarding flow with interactive cards and smooth transition"
+      - "command palette or search bar with instant filter"
+      - "calendar timeline drag and drop event creation"
+      - "media player mini bar expand gesture"
+      - "pricing comparison card with toggle"
+      - "clean editorial profile card with subtle shadow"
+      - "settings screen with tactile toggle and micro copy"
+
+  web_curated:
+    priority: 1
+    kind: Web
+    sites:
+      - {name: "Godly", url: "https://godly.website", focus: "高水准交互与网页动效"}
+      - {name: "60fps.design", url: "https://60fps.design", focus: "微交互、手势、丝滑细节"}
+      - {name: "Design Spells", url: "https://www.designspells.com", focus: "巧思彩蛋与微观交互"}
+      - {name: "Refero", url: "https://refero.design", focus: "真实 Web/iOS 产品界面拆解"}
+      - {name: "Minimal Gallery", url: "https://minimal.gallery", focus: "克制极简排版与留白"}
+      - {name: "Land-book", url: "https://land-book.com", focus: "高质量 SaaS 与独立产品页"}
+      - {name: "Codrops", url: "https://tympanus.net/codrops", focus: "前沿 CSS/WebGL/动效实验室"}
+
+  design_engineers:
+    priority: 1
+    kind: Web
+    sites:
+      - {name: "Rauno Freiberg", url: "https://rauno.me/craft", focus: "顶级前端交互工艺"}
+      - {name: "Emil Kowalski", url: "https://emilkowal.ski", focus: "抽屉/Toast/弹簧微动效"}
+      - {name: "Paco Coursey", url: "https://paco.me", focus: "极简命令面板与排版"}
+      - {name: "Jakub Krehel", url: "https://jakub.kr", focus: "微交互细节拆解"}
+      - {name: "Dub", url: "https://dub.co", focus: "克制 SaaS 卡片与微动效"}
+      - {name: "Linear", url: "https://linear.app", focus: "键盘流、命令面板、冷冽质感"}
+      - {name: "Paper", url: "https://paper.design", focus: "画布交互与卡片材质"}
+      - {name: "Plain", url: "https://www.plain.com", focus: "高密度 B2B 列表与标签"}
+      - {name: "Typefully", url: "https://typefully.com", focus: "写作编辑微交互"}
+      - {name: "Mintlify", url: "https://www.mintlify.com", focus: "文档导航与薄荷点缀"}
+
+  macos_apps:
+    priority: 1
+    kind: macOS
+    notes: "复刻为带有 macOS 原生窗口/菜单栏/毛玻璃/快捷键 HUD 质感的桌面可交互 Live Demo"
+    apps:
+      - {name: "Raycast", url: "https://www.raycast.com", focus: "命令面板、快捷键 kbd、插件扩展视图"}
+      - {name: "CleanShot X", url: "https://cleanshot.com", focus: "悬浮截图工具条、快速标注、圆角阴影"}
+      - {name: "Alcove", url: "https://tryalcove.com", focus: "刘海灵动岛展开交互与音频胶囊"}
+      - {name: "Things 3", url: "https://culturedcode.com/things", focus: "原生三层柔影、快捷展开收起"}
+      - {name: "Screen Studio", url: "https://screen.studio", focus: "桌面录屏时间轴缩放与自动跟随"}
+      - {name: "Bike Outliner", url: "https://www.hogbaysoftware.com/bike", focus: "大纲打字机聚焦与平滑行切换"}
+      - {name: "Orbit", url: "https://orbit.app", focus: "原生菜单栏 popover 与轻量状态切换"}
+      - {name: "Craft", url: "https://www.craft.do", focus: "macOS 原生文档卡片与毛玻璃侧栏"}
+      - {name: "Amie", url: "https://amie.so", focus: "日程块拖拽、番茄钟与播放卡片"}
+      - {name: "Superhuman", url: "https://superhuman.com", focus: "快捷键 Toast HUD 与命令流"}

@@ -1,10 +1,20 @@
-import asyncio,sys,os
+import asyncio,sys,os,tempfile
+from pathlib import Path
 from playwright.async_api import async_playwright
+
+_SRC_ROOT = Path(__file__).resolve().parents[1]
+if str(_SRC_ROOT) not in sys.path:
+    sys.path.insert(0, str(_SRC_ROOT))
+from dd_common.paths import digests_root, find_chrome_executable
+
 D=sys.argv[1] if len(sys.argv)>1 else '2026-10-14';V=sys.argv[2] if len(sys.argv)>2 else 'v1'
-SRC=sys.argv[3] if len(sys.argv)>3 else f'/workspace/digests/web/{D}.html'
-U='file://'+os.path.abspath(SRC);O=f'/workspace/digests/shots/{D}-{V}/';os.makedirs(O,exist_ok=True)
-if D=='2026-10-15':
-  exec(open('/workspace/digests/chk_1015.py').read())
+_DIGESTS = digests_root()
+SRC=sys.argv[3] if len(sys.argv)>3 else str(_DIGESTS / 'web' / f'{D}.html')
+U='file://'+os.path.abspath(SRC)
+_SHOTS_BASE = Path(os.environ.get('DIGESTS_SHOTS_DIR', str(Path(tempfile.gettempdir()) / 'diaobao-shots')))
+O=str(_SHOTS_BASE / f'{D}-{V}') + os.sep;os.makedirs(O,exist_ok=True)
+if D=='2026-10-15' and (_DIGESTS / 'chk_1015.py').is_file():
+  exec(open(str(_DIGESTS / 'chk_1015.py')).read())
   sys.exit(0)
 
 AUDIT_JS=r"""()=>{const r={sw:document.documentElement.scrollWidth,iw:innerWidth,big:[],tap:[],font:0,fontEx:[],vh:[]};
@@ -31,7 +41,7 @@ async def audit(b):
     for x in r['vh'][:4]:print(tag,'WARN 100vh:',x)
     sg=await pg.evaluate("""()=>{
       const els=[...document.querySelectorAll('[data-sig-id]')];
-      const idOk=id=>/^(?:x|gh|hf|hn|ld|reddit|dcr|blog):[A-Za-z0-9._:\\/\\-@#+]{1,199}$/.test(id);
+      const idOk=id=>/^(?:x|gh|hf|hn|ld|reddit|dcr|blog|ai|design):[A-Za-z0-9._:\\/\\-@#+]{1,199}$/.test(id);
       const txt=(document.body.innerText||'')+(document.title||'');
       const badName=/X\\s*日报/.test(txt) && !/不要再写/.test(txt);
       const groups=[...document.querySelectorAll('.src-group,[data-src],section[aria-label]')].map(e=>e.getAttribute('data-src')||e.getAttribute('aria-label')||e.className);
@@ -59,7 +69,11 @@ async def audit(b):
   print('AUDIT', 'FAIL' if bad else 'PASS', 'errors=',bad);return bad
 async def main():
   async with async_playwright() as p:
-    b=await p.chromium.launch(executable_path='/usr/bin/google-chrome')
+    exe = find_chrome_executable()
+    launch_kw = {'args': ['--no-sandbox']}
+    if exe:
+      launch_kw['executable_path'] = exe
+    b=await p.chromium.launch(**launch_kw)
     bad=await audit(b)
     if D!='2026-10-14': await b.close(); sys.exit(1 if bad else 0)
     for w,h in((390,844),(1440,900)):

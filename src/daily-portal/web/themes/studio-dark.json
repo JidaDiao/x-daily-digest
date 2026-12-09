@@ -1,0 +1,26 @@
+{
+  "week": "2026-W48",
+  "name": "暗调工作室",
+  "stance": "深石墨暗底 + 柔和微光边 + 电蓝高亮，适合夜间躺在床上单手刷看代码 Demo 和 Mobbin 录屏。",
+  "elements": ["attio-row-glow", "vercel-pulse-dot", "craft-drag-pill"],
+  "card_style": "studio-dark",
+  "motion": "spring-pop",
+  "bg_pattern": "subtle-dots",
+  "active": false,
+  "vars": {
+    "--bg": "#0b0d10",
+    "--surface": "#15181e",
+    "--fg": "#f2f4f8",
+    "--muted": "#9aa3b2",
+    "--border": "rgba(255,255,255,.10)",
+    "--accent": "#38bdf8",
+    "--accent-soft": "rgba(56,189,248,.14)",
+    "--radius": "24px",
+    "--shadow": "0 24px 60px -30px rgba(0,0,0,.75)",
+    "--ease": "cubic-bezier(.22,1,.36,1)"
+  },
+  "meta": {
+    "author": "DiaoDaily",
+    "note": "夜间暗调工作室内置备用皮肤"
+  }
+}
