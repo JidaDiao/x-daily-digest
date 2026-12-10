@@ -1945,7 +1945,7 @@ def main(argv=None):
     vbf.add_argument("--git-ref")
     vbf.add_argument("--embed", action="store_true")
     vre = sp.add_parser("vault-reindex-embed")
-    vre.add_argument("--batch-size", type=int, default=24)
+    vre.add_argument("--batch-size", type=int, default=None)
     vre.add_argument("--status")
     vse = sp.add_parser("vault-search")
     vse.add_argument("query", nargs="?", default="")

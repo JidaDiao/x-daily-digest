@@ -175,6 +175,13 @@ def _now() -> str:
 
 
 def ensure_schema(c: sqlite3.Connection, commit: bool = False) -> None:
+    # 已初始化库直接跳过 executescript()，避免隐式 COMMIT 破坏调用方事务及热路径重复 DDL
+    row = c.execute(
+        "SELECT count(*) FROM sqlite_master WHERE type='table' AND name IN "
+        "('design_elements','design_element_aliases','design_element_embeddings','design_usage_log','design_elements_fts')"
+    ).fetchone()
+    if row and int(row[0]) == 5:
+        return
     c.executescript(VAULT_SCHEMA)
     if commit:
         c.commit()
@@ -253,9 +260,6 @@ def aliases_for_entry(
         out.append(py_design_item_id(date, title))
         out.append(js_design_item_id(date, title))
         out.append(legacy_slug(date, title))
-        br = brand_of(title)
-        if br and br != title:
-            out.append(py_design_item_id(date, br))
     if date and block_key:
         bk = re.sub(r"[^A-Za-z0-9_-]", "-", block_key.strip())
         if bk:
@@ -350,18 +354,61 @@ def resolve_element_id(c: sqlite3.Connection, raw_id: str) -> str | None:
     return a["element_id"] if a else None
 
 
-def _find_existing(c: sqlite3.Connection, element_id: str, canonical_key: str, aliases: list[str]) -> dict | None:
-    for al in [element_id, *aliases]:
-        r = c.execute("SELECT * FROM design_elements WHERE element_id=?", (al,)).fetchone()
-        if r:
-            return dict(r)
+_ENRICH_RANK = {"rule": 0, "muse": 1, "manual": 2}
+_DEGENERATE_JS_ID_RE = re.compile(r"^design:[^:]+:item$")
+
+
+def _weak_merge_aliases(date: str | None, title: str | None, raw_id: str) -> set[str]:
+    """剥离非 ASCII 或截断后易碰撞的 js_design_item_id，仅登记为读别名、不用于归并覆盖。"""
+    weak: set[str] = set()
+    t = (title or "").strip()
+    dt = (date or "").strip()
+    if dt and t:
+        js_id = js_design_item_id(dt, t)
+        if js_id != raw_id:
+            ascii_full = re.sub(r"[^a-z0-9]+", "-", t.lower()).strip("-")
+            if not ascii_full or ascii_full == "item" or len(ascii_full) > 40 or any(ord(ch) > 127 for ch in t):
+                weak.add(js_id)
+    return weak
+
+
+def _strong_merge_aliases(element_id: str, aliases: list[str], date: str | None = None, title: str | None = None) -> list[str]:
+    weak = _weak_merge_aliases(date, title, element_id)
+    out: list[str] = []
+    for al in aliases:
+        if not al or al == element_id:
+            continue
+        if al in weak or _DEGENERATE_JS_ID_RE.match(al):
+            continue
+        out.append(al)
+    return out
+
+
+def _find_existing(
+    c: sqlite3.Connection,
+    element_id: str,
+    canonical_key: str,
+    aliases: list[str],
+    date: str | None = None,
+    title: str | None = None,
+) -> dict | None:
+    r = c.execute("SELECT * FROM design_elements WHERE element_id=?", (element_id,)).fetchone()
+    if r:
+        return dict(r)
+    rc = c.execute("SELECT * FROM design_elements WHERE canonical_key=?", (canonical_key,)).fetchone()
+    if rc:
+        return dict(rc)
+    for al in [element_id, *_strong_merge_aliases(element_id, aliases, date=date, title=title)]:
+        if al != element_id:
+            r = c.execute("SELECT * FROM design_elements WHERE element_id=?", (al,)).fetchone()
+            if r:
+                return dict(r)
         a = c.execute("SELECT element_id FROM design_element_aliases WHERE alias_id=?", (al,)).fetchone()
         if a:
             r2 = c.execute("SELECT * FROM design_elements WHERE element_id=?", (a["element_id"],)).fetchone()
             if r2:
                 return dict(r2)
-    rc = c.execute("SELECT * FROM design_elements WHERE canonical_key=?", (canonical_key,)).fetchone()
-    return dict(rc) if rc else None
+    return None
 
 
 def _pick_str(old: str | None, new: str | None, prefer_new: bool) -> str | None:
@@ -388,21 +435,29 @@ def _merge_media(old_list: list[dict], new_list: list[dict]) -> list[dict]:
     return out
 
 
-def upsert_element(c: sqlite3.Connection, doc: dict, aliases: list[str] | None = None, commit: bool = False) -> str:
+def upsert_element(c: sqlite3.Connection, doc: dict, aliases: list[str] | None = None, commit: bool = False, _retry: bool = True) -> str:
     """幂等写入或按富字段优先级合并单条 design_element，并同步别名表与 FTS5。"""
     gran = doc.get("granularity") if doc.get("granularity") in ("entry", "atom") else "entry"
     raw_id = str(doc["element_id"]).strip()[:200]
     ckey = str(doc.get("canonical_key") or raw_id).strip()[:400]
     alias_list = list(dict.fromkeys([raw_id, *(aliases or [])]))
-    ex = _find_existing(c, raw_id, ckey, alias_list)
+    ex = _find_existing(c, raw_id, ckey, alias_list, date=doc.get("date"), title=doc.get("title"))
 
     new_origin = str(doc.get("source_origin") or "manual")
     old_origin = str(ex["source_origin"]) if ex else ""
     prefer_new = (not ex) or (_SOURCE_RANK.get(new_origin, 0) >= _SOURCE_RANK.get(old_origin, 0))
+    old_er = _ENRICH_RANK.get(str(ex.get("enriched_by") or "rule"), 0) if ex else 0
+    new_er = _ENRICH_RANK.get(str(doc.get("enriched_by") or "rule"), 0)
+    keep_enriched = bool(ex and old_er >= 1 and new_er < old_er)
     eid = ex["element_id"] if ex else raw_id
     final_ckey = ex["canonical_key"] if ex else ckey
 
-    title = _pick_str(ex["title"] if ex else None, doc.get("title"), prefer_new) or eid
+    def _pick_sem(old: str | None, new: str | None) -> str | None:
+        if keep_enriched and (old or "").strip():
+            return old
+        return _pick_str(old, new, prefer_new)
+
+    title = _pick_sem(ex["title"] if ex else None, doc.get("title")) or eid
     subtitle = _pick_str(ex["subtitle"] if ex else None, doc.get("subtitle"), prefer_new)
     brand = _pick_str(ex["brand"] if ex else None, doc.get("brand") or brand_of(title), prefer_new)
     url = _pick_str(ex["url"] if ex else None, doc.get("url"), prefer_new)
@@ -420,34 +475,32 @@ def upsert_element(c: sqlite3.Connection, doc: dict, aliases: list[str] | None =
     knobs = _jload(doc.get("knobs"), []) or (_jload(ex["knobs"], []) if ex else [])
     media = _merge_media(_jload(ex["media"], []) if ex else [], _jload(doc.get("media"), []))
 
-    summary = _pick_str(ex["summary"] if ex else None, doc.get("summary"), prefer_new) or ""
-    principle = _pick_str(ex["design_principle"] if ex else None, doc.get("design_principle"), prefer_new)
+    summary = _pick_sem(ex["summary"] if ex else None, doc.get("summary")) or ""
+    principle = _pick_sem(ex["design_principle"] if ex else None, doc.get("design_principle"))
     how = _pick_str(ex["how"] if ex else None, doc.get("how"), prefer_new)
     fresh = _pick_str(ex["fresh"] if ex else None, doc.get("fresh"), prefer_new)
-    adapt_notes = _pick_str(ex["adapt_notes"] if ex else None, doc.get("adapt_notes"), prefer_new)
-    avoid_when = _pick_str(ex["avoid_when"] if ex else None, doc.get("avoid_when"), prefer_new)
+    adapt_notes = _pick_sem(ex["adapt_notes"] if ex else None, doc.get("adapt_notes"))
+    avoid_when = _pick_sem(ex["avoid_when"] if ex else None, doc.get("avoid_when"))
     css = _pick_str(ex["css"] if ex else None, doc.get("css"), prefer_new)
     js = _pick_str(ex["js"] if ex else None, doc.get("js"), prefer_new)
     code = _pick_str(ex["code"] if ex else None, doc.get("code"), prefer_new)
     demo_html = _pick_str(ex["demo_html"] if ex else None, doc.get("demo_html"), prefer_new)
 
     raw_cat = doc.get("category") if (prefer_new or not ex) else (ex["category"] or doc.get("category"))
-    category = dsyn.normalize_category(raw_cat, f"{title} {summary} {' '.join(tags)} {css or ''}")
-    if ex and ex.get("enriched_by") in ("muse", "manual") and doc.get("enriched_by") not in ("muse", "manual"):
-        category = ex["category"]
+    category = ex["category"] if (keep_enriched and ex.get("category")) else dsyn.normalize_category(raw_cat, f"{title} {summary} {' '.join(tags)} {css or ''}")
 
     raw_plat = doc.get("platform") or (ex["platform"] if ex else None)
-    platform = dsyn.normalize_platform(raw_plat, url, tags)
+    platform = ex["platform"] if (keep_enriched and ex.get("platform")) else dsyn.normalize_platform(raw_plat, url, tags)
     raw_focus = doc.get("focus") or (ex["focus"] if ex else None)
-    focus = dsyn.normalize_focus(raw_focus, category)
-    atom_role = doc.get("atom_role") or (ex["atom_role"] if ex else None)
+    focus = ex["focus"] if (keep_enriched and ex.get("focus")) else dsyn.normalize_focus(raw_focus, category)
+    atom_role = ex["atom_role"] if (keep_enriched and ex.get("atom_role")) else (doc.get("atom_role") or (ex["atom_role"] if ex else None))
     if gran == "atom" and atom_role not in dsyn.ATOM_ROLES:
         atom_role = dsyn.CATEGORY_DEFAULT_ROLE.get(category, "affordance")
     elif gran == "entry" and atom_role not in dsyn.ATOM_ROLES:
         atom_role = None
 
-    motion_level = dsyn.infer_motion_level(doc.get("motion_level") or (ex["motion_level"] if ex and ex.get("enriched_by") in ("muse", "manual") else None), f"{title} {summary} {how or ''}", f"{css or ''} {code or ''}")
-    surface_tone = dsyn.infer_surface_tone(doc.get("surface_tone") or (ex["surface_tone"] if ex and ex.get("enriched_by") in ("muse", "manual") else None), f"{title} {summary} {' '.join(params)}", f"{css or ''} {code or ''}")
+    motion_level = ex["motion_level"] if (keep_enriched and ex.get("motion_level")) else dsyn.infer_motion_level(doc.get("motion_level"), f"{title} {summary} {how or ''}", f"{css or ''} {code or ''}")
+    surface_tone = ex["surface_tone"] if (keep_enriched and ex.get("surface_tone")) else dsyn.infer_surface_tone(doc.get("surface_tone"), f"{title} {summary} {' '.join(params)}", f"{css or ''} {code or ''}")
 
     parent_id = doc.get("parent_id") or (ex["parent_id"] if ex else None)
     status = doc.get("status") if doc.get("status") in dsyn.STATUS_VALUES else (ex["status"] if ex else "recommended")
@@ -455,10 +508,10 @@ def upsert_element(c: sqlite3.Connection, doc: dict, aliases: list[str] | None =
     rating = float(doc["rating"]) if doc.get("rating") is not None else (ex["rating"] if ex else None)
     user_reasons = _jlist_unique([*(_jload(ex["user_reasons"], []) if ex else []), *_jload(doc.get("user_reasons"), [])], limit=10)
     user_comment = _pick_str(ex["user_comment"] if ex else None, doc.get("user_comment"), True)
-    avoid_reason = _pick_str(ex["avoid_reason"] if ex else None, doc.get("avoid_reason"), prefer_new)
+    avoid_reason = _pick_sem(ex["avoid_reason"] if ex else None, doc.get("avoid_reason"))
     fav_at = doc.get("fav_at") or (ex["fav_at"] if ex else None)
     enriched_at = doc.get("enriched_at") or (ex["enriched_at"] if ex else _now())
-    enriched_by = doc.get("enriched_by") if doc.get("enriched_by") in ("muse", "manual") else ((ex["enriched_by"] if ex and ex.get("enriched_by") in ("muse", "manual") else None) or doc.get("enriched_by") or "rule")
+    enriched_by = ex["enriched_by"] if keep_enriched else (doc.get("enriched_by") or (ex["enriched_by"] if ex else None) or "rule")
     decomposed_at = doc.get("decomposed_at") or (ex["decomposed_at"] if ex else None)
     decomposed_by = doc.get("decomposed_by") or (ex["decomposed_by"] if ex else None)
     origin = new_origin if prefer_new else old_origin
@@ -494,10 +547,15 @@ def upsert_element(c: sqlite3.Connection, doc: dict, aliases: list[str] | None =
     cols = list(rec.keys())
     ph = ",".join("?" for _ in cols)
     upd = ",".join(f"{col}=excluded.{col}" for col in cols if col not in ("element_id", "canonical_key"))
-    c.execute(
-        f"INSERT INTO design_elements({','.join(cols)}) VALUES({ph}) ON CONFLICT(element_id) DO UPDATE SET {upd}",
-        [rec[col] for col in cols],
-    )
+    try:
+        c.execute(
+            f"INSERT INTO design_elements({','.join(cols)}) VALUES({ph}) ON CONFLICT(element_id) DO UPDATE SET {upd}",
+            [rec[col] for col in cols],
+        )
+    except sqlite3.IntegrityError:
+        if not ex and _retry:
+            return upsert_element(c, doc, aliases=aliases, commit=commit, _retry=False)
+        raise
     register_aliases(c, eid, alias_list)
     if commit:
         c.commit()
@@ -518,6 +576,9 @@ def _upsert_atoms_for_parent(
     created: list[str] = []
     id_map: dict[str, str] = {}
     psuffix = _slug_key(parent_id.replace("design:", ""), 40)
+    if psuffix == "item":
+        psuffix = f"item-{hashlib.sha1(parent_id.encode('utf-8')).hexdigest()[:6]}"
+    is_legacy = source_origin in ("library_json", "design_tokens")
     for idx, raw in enumerate(atoms):
         if not isinstance(raw, dict):
             raise ValueError(f"atom[{idx}] must be object")
@@ -529,16 +590,22 @@ def _upsert_atoms_for_parent(
             raise ValueError(f"atom[{idx}] invalid atom_role: {role!r}")
         if enforce_limit and not (str(raw.get("design_principle") or "").strip() or str(raw.get("summary") or "").strip()):
             raise ValueError(f"atom[{idx}] needs design_principle or summary")
-        raw_aid = str(raw.get("id") or raw.get("element_id") or f"{psuffix}-{idx + 1}").strip()
+        raw_aid = str(raw.get("id") or raw.get("element_id") or (f"{psuffix}-{idx + 1}" if is_legacy else f"{idx + 1}")).strip()
         bare = raw_aid.removeprefix("atom:").removeprefix("token:")
-        slug_id = _slug_key(bare, 90)
+        bare_slug = _slug_key(bare, 90 if is_legacy else 48)
+        if bare_slug == "item" and bare.lower() != "item":
+            bare_slug = f"item-{hashlib.sha1(f'{parent_id}:{bare}:{title}'.encode('utf-8')).hexdigest()[:6]}"
+        if is_legacy or bare_slug == psuffix or bare_slug.startswith(f"{psuffix}-"):
+            slug_id = bare_slug[:90]
+        else:
+            slug_id = f"{psuffix}-{bare_slug}"[:90]
         aid = f"atom:{slug_id}"
         id_map[raw_aid] = aid
         id_map[bare] = aid
         st = raw.get("status") if raw.get("status") in dsyn.STATUS_VALUES else parent_meta.get("status", "recommended")
         if raw.get("favorite") is True and st == "recommended":
             st = "favorite"
-        aliases = [aid, f"token:{bare}", f"token:{slug_id}", bare]
+        aliases = [aid, f"token:{bare}", f"token:{slug_id}", bare] if is_legacy else [aid, f"token:{slug_id}"]
         doc = {
             "element_id": aid,
             "canonical_key": f"atom:{slug_id}",
@@ -656,14 +723,35 @@ def upsert_entry_from_feed(c: sqlite3.Connection, item: dict, commit: bool = Fal
         doc["enriched_at"] = _now()
     eid = upsert_element(c, doc, aliases=aliases, commit=False)
     touched = [eid]
+    has_sig = c.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='signals'").fetchone()
+    if has_sig:
+        for tid in sync_signal_state(c, eid, commit=False):
+            if tid not in touched:
+                touched.append(tid)
     atoms = item.get("atoms") or payload.get("atoms")
     if isinstance(atoms, list) and atoms:
+        prow = dict(
+            c.execute(
+                "SELECT brand, url, date, platform, focus, aesthetic, status, explicit_fav, rating, fav_at "
+                "FROM design_elements WHERE element_id=?",
+                (eid,),
+            ).fetchone()
+        )
         created = _upsert_atoms_for_parent(
-            c, eid, {"brand": doc["brand"], "url": url, "date": date, "platform": dsyn.normalize_platform(doc["platform"], url, tags), "focus": doc["focus"], "status": "recommended"},
+            c, eid,
+            {
+                "brand": prow["brand"], "url": prow["url"], "date": prow["date"],
+                "platform": prow["platform"], "focus": prow["focus"],
+                "aesthetic": _jload(prow["aesthetic"], []),
+                "status": prow["status"], "explicit_fav": prow["explicit_fav"],
+                "rating": prow["rating"], "fav_at": prow["fav_at"],
+            },
             atoms[:MAX_ATOMS_PER_ENTRY], source_origin="muse_atom", enriched_by="muse", enforce_limit=False,
         )
         c.execute("UPDATE design_elements SET decomposed_at=?, decomposed_by='muse' WHERE element_id=?", (_now(), eid))
-        touched.extend(created)
+        for cid in created:
+            if cid not in touched:
+                touched.append(cid)
     if commit:
         c.commit()
     return touched
@@ -751,9 +839,12 @@ def sync_signal_state(c: sqlite3.Connection, item_id: str, commit: bool = False)
     else:
         status = "recommended"
 
-    avoid_reason = cur["avoid_reason"]
-    if status == "avoid" and not avoid_reason and avoid_reasons:
-        avoid_reason = "、".join(avoid_reasons)
+    if status == "avoid":
+        avoid_reason = "、".join(avoid_reasons) if avoid_reasons else cur["avoid_reason"]
+    elif cur["source_origin"] == "design_tokens":
+        avoid_reason = cur["avoid_reason"]
+    else:
+        avoid_reason = None
 
     rec_copy = dict(cur)
     rec_copy.update(user_comment=comment, avoid_reason=avoid_reason)
@@ -772,13 +863,17 @@ def sync_signal_state(c: sqlite3.Connection, item_id: str, commit: bool = False)
     touched = [eid]
     if cur["granularity"] == "entry":
         children = c.execute("SELECT element_id, status, source_origin, avoid_reason FROM design_elements WHERE parent_id=?", (eid,)).fetchall()
+        exp_int = 1 if explicit_fav else 0
+        now_ts = _now()
         for ch in children:
+            if ch["status"] == "archived":
+                continue
             # design-tokens.json 中单独标为 avoid 的原子件不因同品牌高分被强行洗白
             if ch["source_origin"] == "design_tokens" and ch["status"] == "avoid" and status != "avoid":
                 continue
             c.execute(
-                "UPDATE design_elements SET status=?, rating=coalesce(?, rating), fav_at=coalesce(?, fav_at), updated_at=? WHERE element_id=?",
-                (status, rating, fav_at, _now(), ch["element_id"]),
+                "UPDATE design_elements SET status=?, explicit_fav=?, rating=?, fav_at=?, updated_at=? WHERE element_id=?",
+                (status, exp_int, rating, fav_at, now_ts, ch["element_id"]),
             )
             touched.append(ch["element_id"])
     if commit:
@@ -947,8 +1042,8 @@ def backfill(
     for dt, text in _iter_design_pages(site_dir, git_ref, repo_dir=repo_dir):
         stats["pages"] += 1
         for blk in parse_design_html(text, dt):
-            bk = blk["block_key"] or _slug_ascii(blk["site"], 40)
-            eid = blk["sig_id"] or f"design:{dt}:{bk}"
+            bk = blk["block_key"]
+            eid = blk["sig_id"] or (f"design:{dt}:{bk}" if bk else py_design_item_id(dt, blk["site"]))
             aliases = aliases_for_entry(dt, blk["site"], block_key=bk, item_id=eid)
             ckey = canonical_key_for_entry(dt, blk["site"], blk["url"])
             upsert_element(c, {
@@ -1039,6 +1134,7 @@ def backfill(
             stats["feed_entries"] += 1
 
     # 5) feedback.json 与 favorites/<slug>/meta.json
+    fb_decided: set[str] = set()
     if data_dir:
         fb = _read_json(os.path.join(data_dir, "feedback.json"), {})
         for r in (fb.values() if isinstance(fb, dict) else []):
@@ -1049,20 +1145,25 @@ def backfill(
             eid = py_design_item_id(dt, site)
             aliases = aliases_for_entry(dt, site, item_id=eid, slug_hint=r.get("slug"))
             ckey = canonical_key_for_entry(dt, site, r.get("url"))
+            ex = _find_existing(c, eid, ckey, aliases, date=dt, title=site)
+            if ex and ex.get("source_origin") == "manual":
+                continue
             rating = r.get("rating")
             fav = r.get("fav") is True
             status = "favorite" if (fav or (rating is not None and rating >= 4)) else ("avoid" if (rating is not None and rating <= 2) else "recommended")
+            fav_ts = r.get("ts") if status == "favorite" else None
             peid = upsert_element(c, {
                 "element_id": eid, "canonical_key": ckey, "granularity": "entry", "source_origin": "feedback_json",
                 "title": site, "brand": brand_of(site), "url": r.get("url"), "date": dt,
                 "platform": r.get("kind"), "focus": r.get("focus"), "summary": r.get("notes") or "",
                 "status": status, "explicit_fav": 1 if fav else 0, "rating": rating,
-                "user_reasons": r.get("reasons") or [], "fav_at": r.get("ts") if status == "favorite" else None,
+                "user_reasons": r.get("reasons") or [], "fav_at": fav_ts,
             }, aliases=aliases, commit=False)
             if peid:
+                fb_decided.add(peid)
                 c.execute(
-                    "UPDATE design_elements SET status=?, explicit_fav=?, rating=?, fav_at=coalesce(?, fav_at) WHERE element_id=?",
-                    (status, 1 if fav else 0, rating, r.get("ts") if status == "favorite" else None, peid),
+                    "UPDATE design_elements SET status=?, explicit_fav=?, rating=?, fav_at=? WHERE element_id=? AND source_origin != 'manual'",
+                    (status, 1 if fav else 0, rating, fav_ts if status != "favorite" else (fav_ts or (ex["fav_at"] if ex else None)), peid),
                 )
             stats["feedback_rows"] += 1
 
@@ -1081,11 +1182,18 @@ def backfill(
             eid = f"design:{sl}" if (sl.startswith("lib-") or not dt) else py_design_item_id(dt, site)
             aliases = aliases_for_entry(dt, site, item_id=eid, slug_hint=sl)
             ckey = canonical_key_for_entry(dt, site, meta.get("url"), slug_hint=sl)
-            upsert_element(c, {
+            ex = _find_existing(c, eid, ckey, aliases, date=dt, title=site)
+            if ex and ex.get("source_origin") == "manual":
+                continue
+            fav_doc: dict = {
                 "element_id": eid, "canonical_key": ckey, "granularity": "entry", "source_origin": "favorites_meta",
                 "title": site, "brand": brand_of(site), "url": meta.get("url"), "date": dt,
-                "summary": meta.get("notes") or "", "media": media, "status": "favorite",
-            }, aliases=aliases, commit=False)
+                "summary": meta.get("notes") or "", "media": media,
+            }
+            # 历史 favorites/<slug> 降星后不会删目录，避免重跑 backfill 时复活 feedback.json 已降级条目
+            if not (ex and (ex["element_id"] in fb_decided or ex.get("source_origin") == "feedback_json") and ex.get("status") in ("avoid", "recommended")):
+                fav_doc["status"] = "favorite"
+            upsert_element(c, fav_doc, aliases=aliases, commit=False)
             stats["fav_dirs"] += 1
 
     # 6) signals 表实时状态覆盖（唯一权威用户反馈流水）
@@ -1371,12 +1479,13 @@ def catalog(c: sqlite3.Connection, platform: str | None = None, embed_cfg: dict 
         emb_info["vectors"] = int(er["n"])
         emb_info["covered_elements"] = int(er["e"])
 
+    by_gran = _group("granularity")
     return {
         "platform_filter": plat,
         "counts_by_status": total_by_status,
         "favorites": {
-            "total": sum(_group("granularity").values()),
-            "by_granularity": _group("granularity"),
+            "total": sum(by_gran.values()),
+            "by_granularity": by_gran,
             "by_platform": _group("platform"),
             "by_category": _group("category"),
             "by_atom_role": {k: v for k, v in _group("atom_role").items() if k != "none"},
@@ -1435,7 +1544,8 @@ def search_elements(
     foc = dsyn.normalize_focus(focus) if focus else None
     mlvl = motion_level.strip().lower() if motion_level and motion_level.strip().lower() in dsyn.MOTION_LEVELS else None
     stone = surface_tone.strip().lower() if surface_tone and surface_tone.strip().lower() in dsyn.SURFACE_TONES else None
-    gran = granularity.strip().lower() if granularity in ("all", "entry", "atom") else "all"
+    gran_raw = str(granularity or "all").strip().lower()
+    gran = gran_raw if gran_raw in ("all", "entry", "atom") else "all"
 
     if status == "all":
         statuses = ["favorite", "recommended", "avoid"]
@@ -1473,12 +1583,21 @@ def search_elements(
         sql += " AND has_code=?"
         args.append(1 if has_code else 0)
 
+    sql += " ORDER BY explicit_fav DESC, rating DESC NULLS LAST, date DESC"
     cand_rows = {r["element_id"]: dict(r) for r in c.execute(sql, args).fetchall()}
+    if pattern:
+        pat_low = pattern.strip().lower()
+        if pat_low:
+            cand_rows = {
+                eid: r for eid, r in cand_rows.items()
+                if pat_low in {p.lower() for p in _jload(r["patterns"], [])}
+            }
     preset_name, weights = demb.resolve_weights(weight_preset, category=cat, focus=foc, queries_by_slot=explicit_slots)
     expanded = dsyn.expand_synonyms(lex_text, max_terms=16) if lex_text else []
 
+    avoid_cf = cf
     if not cand_rows:
-        avoids = _avoid_matches(c, lex_text, queries_by_slot, plat, cf, precomputed_qvecs, transport) if "avoid" not in statuses else []
+        avoids = _avoid_matches(c, lex_text, queries_by_slot, plat, avoid_cf, precomputed_qvecs, transport) if "avoid" not in statuses else []
         return {"query": lex_text, "weight_preset": preset_name, "mode": "empty", "expanded_terms": expanded, "total": 0, "items": [], "avoid_matches": avoids}
 
     cand_ids = list(cand_rows.keys())
@@ -1492,6 +1611,8 @@ def search_elements(
         if vres is not None:
             vec_ranked, slot_sims = vres
             used_vector = True
+        else:
+            avoid_cf = {**cf, "enabled": False}
 
     if lex_text:
         if not lex_ranked and not vec_ranked:
@@ -1507,7 +1628,7 @@ def search_elements(
             mx = max((s for _, s in lex_ranked), default=1.0) or 1.0
             rel_norm = {e: s / mx for e, s in lex_ranked[:30]}
     else:
-        pool_ids = cand_ids[:60]
+        pool_ids = cand_ids
         rel_norm = {e: 0.5 for e in pool_ids}
 
     # 仅对未打分的 recommended 候选施加 vibe 负面软排斥（绝不误伤显式 favorite）
@@ -1527,10 +1648,6 @@ def search_elements(
     scored: list[dict] = []
     for eid in pool_ids:
         r = cand_rows[eid]
-        if pattern:
-            pats_l = {p.lower() for p in _jload(r["patterns"], [])}
-            if pattern.lower() not in pats_l:
-                continue
         s_rel = rel_norm.get(eid, 0.0)
         s_fac = _facet_score(r, plat, cat, role, pattern, foc, mlvl, stone)
         s_prf = _pref_score(r, want_category=cat, want_focus=foc)
@@ -1572,7 +1689,7 @@ def search_elements(
         )
         for r in reranked
     ]
-    avoids = _avoid_matches(c, lex_text, queries_by_slot, plat, cf, precomputed_qvecs, transport) if "avoid" not in statuses else []
+    avoids = _avoid_matches(c, lex_text, queries_by_slot, plat, avoid_cf, precomputed_qvecs, transport) if "avoid" not in statuses else []
     return {
         "query": lex_text,
         "weight_preset": preset_name,
@@ -1606,6 +1723,8 @@ def match_slots(
     batch_pairs: list[tuple[str, str]] = []
     seen_pairs: set[tuple[str, str]] = set()
     for sl in slots:
+        if not isinstance(sl, dict):
+            raise ValueError("each slot must be object")
         q = str(sl.get("query") or "").strip()[:300]
         for sname, key in (("intent", "intent_query"), ("mechanism", "mechanism_query"), ("vibe", "vibe_query")):
             val = str(sl.get(key) or "").strip()[:300] or q
@@ -1613,6 +1732,7 @@ def match_slots(
                 seen_pairs.add((sname, val))
                 batch_pairs.append((sname, val))
 
+    slot_cf = cf
     precomputed: dict[tuple[str, str], tuple[float, ...]] = {}
     if batch_pairs and cf.get("enabled"):
         vecs = demb.embed_batch(batch_pairs, is_query=True, cfg=cf, transport=transport)
@@ -1620,6 +1740,8 @@ def match_slots(
             for pair, vec in zip(batch_pairs, vecs):
                 if vec:
                     precomputed[pair] = vec
+        else:
+            slot_cf = {**cf, "enabled": False}
 
     results: list[dict] = []
     all_avoids: dict[str, dict] = {}
@@ -1647,7 +1769,7 @@ def match_slots(
             has_code=sl.get("has_code"),
             max_per_parent=2,
             limit=max(1, min(6, int(sl.get("limit", limit_per_slot)))),
-            embed_cfg=cf,
+            embed_cfg=slot_cf,
             precomputed_qvecs=precomputed,
             transport=transport,
         )
@@ -1972,7 +2094,7 @@ def main(argv: list[str] | None = None) -> int:
     bf.add_argument("--embed", action="store_true")
 
     re_p = sp.add_parser("reindex-embed")
-    re_p.add_argument("--batch-size", type=int, default=24)
+    re_p.add_argument("--batch-size", type=int, default=None)
     re_p.add_argument("--status", help="逗号分隔 status，留空处理全部非 archived")
 
     ct = sp.add_parser("catalog")

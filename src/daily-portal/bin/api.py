@@ -737,7 +737,7 @@ class H(BaseHTTPRequestHandler):
             fp = self._safe_under(os.path.join(SITE, "design"), rel)
             if not fp and STATIC_ENABLED:
                 fp = self._safe_under(STATIC_DESIGN_DIR, rel)
-        if not fp:
+        if not fp or not fp.lower().endswith((".mp4", ".webm", ".mov", ".webp", ".png", ".jpg", ".jpeg", ".gif", ".mp4.b64", ".webm.b64")):
             return self.j(404, {"error": "media file unavailable"})
         if os.path.getsize(fp) > 25 * 1024 * 1024:
             return self.j(413, {"error": "media too large"})
@@ -758,6 +758,7 @@ class H(BaseHTTPRequestHandler):
         ctype, _ = mimetypes.guess_type(name_for_mime)
         self.send_response(200)
         self.send_header("Content-Type", ctype or ("video/mp4" if is_b64 else "application/octet-stream"))
+        self.send_header("X-Content-Type-Options", "nosniff")
         self.send_header("Cache-Control", "private, max-age=3600")
         self.send_header("Content-Length", str(len(raw)))
         self.end_headers()
@@ -963,9 +964,15 @@ class H(BaseHTTPRequestHandler):
             if ids is not None and not isinstance(ids, list):
                 return self.j(400, {"error": "element_ids must be list"})
             if d.get("sync") is True:
+                bs = None
+                if d.get("batch_size") is not None:
+                    try:
+                        bs = max(1, min(64, int(d.get("batch_size"))))
+                    except (ValueError, TypeError):
+                        return self.j(400, {"error": "batch_size must be integer"})
                 c = pdb()
                 try:
-                    stats = design_embed.sync_embeddings(c, element_ids=ids, batch_size=int(d.get("batch_size", 24)))
+                    stats = design_embed.sync_embeddings(c, element_ids=ids, batch_size=bs)
                 finally:
                     c.close()
                 return self.j(200, {"ok": True, **stats})
