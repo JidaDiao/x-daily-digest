@@ -14,12 +14,21 @@ import shutil
 import sqlite3
 import subprocess
 import sys
+import tempfile
 import urllib.error
 import urllib.parse
 import urllib.request
 
 _DEFAULT_MEDIA_DIR = os.path.expanduser("~/.cache/diaodaily/media")
 _BIN_DIR = os.path.abspath(os.path.join(os.path.dirname(__file__), "..", "daily-portal", "bin"))
+_ALLOWED_MEDIA_EXTS = (".mp4", ".webm", ".mov", ".webp", ".png", ".jpg", ".jpeg", ".gif", ".mp4.b64", ".webm.b64")
+
+
+def _decode_json(raw: bytes) -> dict:
+    try:
+        return json.loads(raw.decode("utf-8")) if raw else {}
+    except Exception:
+        return {"error": raw.decode("utf-8", errors="replace")[:300]}
 
 
 def _safe_dir_name(element_id: str) -> str:
@@ -49,15 +58,15 @@ def _extract_keyframes(video_path: str, out_dir: str, prefix: str) -> list[str]:
         return []
     duration = 3.0
     if ffprobe:
-        pr = subprocess.run(
-            [ffprobe, "-v", "error", "-show_entries", "format=duration", "-of", "default=noprint_wrappers=1:nokey=1", video_path],
-            capture_output=True, text=True, timeout=10,
-        )
-        if pr.returncode == 0:
-            try:
+        try:
+            pr = subprocess.run(
+                [ffprobe, "-v", "error", "-show_entries", "format=duration", "-of", "default=noprint_wrappers=1:nokey=1", video_path],
+                capture_output=True, text=True, timeout=10,
+            )
+            if pr.returncode == 0:
                 duration = max(0.3, float(pr.stdout.strip()))
-            except ValueError:
-                pass
+        except (subprocess.TimeoutExpired, OSError, ValueError):
+            pass
     stamps = [round(duration * r, 2) for r in (0.1, 0.5, 0.88)]
     frames: list[str] = []
     for i, ts in enumerate(stamps, start=1):
@@ -65,10 +74,22 @@ def _extract_keyframes(video_path: str, out_dir: str, prefix: str) -> list[str]:
         if os.path.isfile(out_p) and os.path.getsize(out_p) > 0:
             frames.append(out_p)
             continue
-        cmd = [ffmpeg, "-y", "-v", "error", "-ss", str(ts), "-i", video_path, "-frames:v", "1", "-vf", "scale='min(480,iw)':-2", out_p]
-        rr = subprocess.run(cmd, capture_output=True, timeout=15)
-        if rr.returncode == 0 and os.path.isfile(out_p) and os.path.getsize(out_p) > 0:
-            frames.append(out_p)
+        fd, tmp_p = tempfile.mkstemp(dir=out_dir, prefix=f".{prefix}-kf{i}-", suffix=".webp")
+        os.close(fd)
+        try:
+            cmd = [ffmpeg, "-y", "-v", "error", "-ss", str(ts), "-i", video_path, "-frames:v", "1", "-vf", "scale='min(480,iw)':-2", "-f", "webp", tmp_p]
+            rr = subprocess.run(cmd, capture_output=True, timeout=15)
+            if rr.returncode == 0 and os.path.isfile(tmp_p) and os.path.getsize(tmp_p) > 0:
+                os.replace(tmp_p, out_p)
+                frames.append(out_p)
+        except (subprocess.TimeoutExpired, OSError):
+            pass
+        finally:
+            if os.path.exists(tmp_p):
+                try:
+                    os.unlink(tmp_p)
+                except OSError:
+                    pass
     return frames
 
 
@@ -147,14 +168,12 @@ class VaultClient:
                 ctype = resp.headers.get("Content-Type", "application/octet-stream") if getattr(resp, "headers", None) else "application/json"
                 return int(getattr(resp, "status", 200)), ctype, resp.read()
         except urllib.error.HTTPError as e:
-            return int(e.code), e.headers.get("Content-Type", "application/json") if e.headers else "application/json", e.read()
+            with e:
+                return int(e.code), e.headers.get("Content-Type", "application/json") if e.headers else "application/json", e.read()
 
     def _request_json(self, method: str, path: str, body: dict | None = None) -> dict:
         code, _ctype, raw = self._request_raw(method, path, body=body)
-        try:
-            doc = json.loads(raw.decode("utf-8")) if raw else {}
-        except Exception:
-            doc = {"error": raw.decode("utf-8", errors="replace")[:300]}
+        doc = _decode_json(raw)
         if code >= 400:
             raise RuntimeError(f"HTTP {code}: {doc.get('error', doc)}")
         return doc
@@ -269,7 +288,7 @@ class VaultClient:
                     fp = _safe_under(self.fav_dir, src[len("/favorites/"):])
                 if not fp and src.startswith("/design/") and self.site_dir:
                     fp = _safe_under(os.path.join(self.site_dir, "design"), src[len("/design/"):])
-                if not fp:
+                if not fp or not fp.lower().endswith(_ALLOWED_MEDIA_EXTS):
                     continue
                 with open(fp, "rb") as mf:
                     buf = mf.read()
@@ -291,10 +310,17 @@ class VaultClient:
                     continue
             ext = _ext_for_mime(ctype, ".mp4" if entry.get("kind") == "video" else ".webp")
             dest = os.path.join(out_dir, f"media-{idx}{ext}")
-            tmp = f"{dest}.tmp.{os.getpid()}"
-            with open(tmp, "wb") as wf:
-                wf.write(raw_bytes)
-            os.replace(tmp, dest)
+            fd, tmp = tempfile.mkstemp(dir=out_dir, prefix=f".media-{idx}-", suffix=".tmp")
+            try:
+                with os.fdopen(fd, "wb") as wf:
+                    wf.write(raw_bytes)
+                os.replace(tmp, dest)
+            finally:
+                if os.path.exists(tmp):
+                    try:
+                        os.unlink(tmp)
+                    except OSError:
+                        pass
             rec: dict = {"index": idx, "kind": entry.get("kind") or ("video" if ext in (".mp4", ".webm") else "image"), "path": dest}
             if rec["kind"] == "video":
                 kfs = _extract_keyframes(dest, out_dir, f"media-{idx}")
@@ -332,7 +358,7 @@ class VaultClient:
             "/api/design/usage",
             body={"element_id": element_id, "project": project, "feature": feature, **({"note": note} if note else {})},
         )
-        doc = json.loads(raw.decode("utf-8")) if raw else {}
+        doc = _decode_json(raw)
         if code == 403:
             return {"ok": False, "skipped": True, "reason": doc.get("error", "disabled")}
         if code >= 400:
