@@ -318,7 +318,7 @@ def list_favorites(c, channel: str = "all", limit: int = 80) -> list[dict]:
             val = float(r["value"] or 0)
             if val >= 4:
                 fav_map.setdefault(iid, dict(r))
-            elif val <= 2 and iid not in explicit_fav:
+            elif val < 4 and iid not in explicit_fav:
                 fav_map.pop(iid, None)
         elif act == "unvote" and r["source_type"] == "design":
             meta = json.loads(r["meta"] or "{}")
