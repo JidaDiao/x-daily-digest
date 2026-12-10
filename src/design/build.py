@@ -537,6 +537,14 @@ if A.export_feed:
             "code": code,
             "ref": m.get("ref") or "原站",
         }
+        # 向后兼容透传 Design Vault 可选检索语义字段与原子拆解
+        for opt_k in (
+            "category", "patterns", "use_cases", "aesthetic",
+            "motion_level", "surface_tone", "design_principle",
+            "retrieval_queries", "adapt_notes", "avoid_when", "atoms",
+        ):
+            if m.get(opt_k) is not None:
+                payload[opt_k] = m[opt_k]
         if kind in ("Web", "macOS"):
             payload["demo_html"] = demo_html
         else:

@@ -24,9 +24,13 @@ import threading
 import urllib.parse
 
 try:
+    import design_embed
+    import design_vault
     import learning
 except ImportError:
     sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+    import design_embed
+    import design_vault
     import learning
 
 DB = os.environ.get("PREFS_DB", "/srv/daily/data/prefs.db")
@@ -48,7 +52,7 @@ W = {
     "dwell": 0.35, "interact": 0.55, "quick_skip": -0.15,
 }
 DEDUP = re.compile(r"^[a-z0-9_-]{1,20}:[a-z_-]{1,20}:[^\s]{1,200}$")
-SCHEMA_VERSION = 6
+SCHEMA_VERSION = 7
 SOURCES_YAML = os.environ.get("DAILY_SOURCES_YAML", "/srv/daily/etc/sources.yaml")
 MERGE_SIM = 0.75
 DEFAULT_CFG = {
@@ -207,7 +211,7 @@ def _cols(c, t):
 
 
 def migrate(c):
-    """Idempotent v1..v5 -> v6 migration (preserves signals ids and append-only trigger)."""
+    """Idempotent v1..v6 -> v7 migration (preserves signals ids and append-only trigger)."""
     sql = c.execute("SELECT sql FROM sqlite_master WHERE name='signals'").fetchone()[0]
     need_rebuild = (
         "occurred_at" not in sql
@@ -251,6 +255,7 @@ def migrate(c):
         CREATE INDEX IF NOT EXISTS sig_src ON signals(source_type, action);
         CREATE TRIGGER IF NOT EXISTS sig_noupd BEFORE UPDATE ON signals BEGIN SELECT RAISE(ABORT,'signals is append-only'); END;"""
     )
+    design_vault.ensure_schema(c, commit=False)
     c.execute("INSERT OR REPLACE INTO config VALUES('schema_version',?)", (json.dumps(SCHEMA_VERSION),))
     c.commit()
 
@@ -421,6 +426,10 @@ def add_signal(c, d, dedup_key=None, commit=True):
             record_impression(c, iid, dwell_ms=dwell_val, interacted=True, seen_delta=1, commit=False)
         elif act == "quick_skip":
             record_impression(c, iid, dwell_ms=dwell_val, quick_skipped=True, seen_delta=1, commit=False)
+
+    # 同步刷新 Design Vault 中对应条目的收藏/评分/短评状态
+    if cur.rowcount and st == "design" and iid and not meta.get("test") and not meta.get("candidate") and act in ("fav", "unfav", "rate", "unvote", "like", "dislike", "comment"):
+        design_vault.sync_signal_state(c, iid, commit=False)
 
     if commit:
         c.commit()
@@ -593,6 +602,7 @@ def ingest_feed_items(c, items: list[dict], commit: bool = True) -> dict:
         pub_at = _s(it.get("published_at"), 40)
         dt = _s(it.get("date"), 10) or (pub_at[:10] if pub_at and len(pub_at) >= 10 else datetime.datetime.now(SH).date().isoformat())
 
+        summary_val = _s(it.get("summary") or it.get("summary_zh") or it.get("why"), 2000)
         c.execute(
             """INSERT INTO feed_items(
               item_id,channel,source,kind,focus,title,summary,url,url_norm,author,topic,
@@ -611,7 +621,7 @@ def ingest_feed_items(c, items: list[dict], commit: bool = True) -> dict:
               payload=CASE WHEN excluded.payload='{}' THEN feed_items.payload ELSE excluded.payload END""",
             (
                 iid, channel, src, _s(it.get("kind"), 20), _s(it.get("focus"), 20),
-                title, _s(it.get("summary") or it.get("summary_zh") or it.get("why"), 2000),
+                title, summary_val,
                 url or None, unorm or None, _s(it.get("author") or it.get("handle"), 120),
                 _s(it.get("topic"), 80), json.dumps(tags, ensure_ascii=False),
                 json.dumps(entities, ensure_ascii=False), cluster, base_score,
@@ -619,7 +629,14 @@ def ingest_feed_items(c, items: list[dict], commit: bool = True) -> dict:
                 pub_at, t, dt, "active",
             ),
         )
-        upsert_item(c, iid, url or None, title, it.get("summary") or "", tags, src, dt, commit=False)
+        upsert_item(c, iid, url or None, title, summary_val or "", tags, src, dt, commit=False)
+        if channel == "design":
+            touched_ids = design_vault.upsert_entry_from_feed(
+                c,
+                {**it, "item_id": iid, "title": title, "summary": summary_val or "", "url": url or None, "author": _s(it.get("author") or it.get("handle"), 120), "tags": tags, "entities": entities, "payload": payload, "date": dt},
+                commit=False,
+            )
+            stats.setdefault("design_ids", []).extend(touched_ids)
         if ex_id:
             stats["updated"] += 1
         else:
@@ -1702,6 +1719,9 @@ def purge_test(c):
     c.execute("DELETE FROM sources WHERE name GLOB 'TEST*'")
     i = c.execute("DELETE FROM items WHERE item_id GLOB 'TEST*' OR title GLOB 'TEST*'").rowcount
     c.execute("DELETE FROM feed_items WHERE item_id GLOB 'TEST*' OR title GLOB 'TEST*'")
+    c.execute("DELETE FROM design_elements WHERE element_id GLOB 'TEST*' OR title GLOB 'TEST*'")
+    c.execute("DELETE FROM design_element_aliases WHERE element_id NOT IN (SELECT element_id FROM design_elements)")
+    c.execute("DELETE FROM design_element_embeddings WHERE element_id NOT IN (SELECT element_id FROM design_elements)")
     c.commit()
     c.executescript(SCHEMA)
     return {"signals": n, "memories": m, "items": i}
@@ -1918,6 +1938,22 @@ def main(argv=None):
     ts_p.add_argument("--no-strict", action="store_true")
     tc_p = sp.add_parser("theme-current")
     tc_p.add_argument("--week")
+    vbf = sp.add_parser("vault-backfill")
+    vbf.add_argument("--data-dir", default=DATA)
+    vbf.add_argument("--site-dir", default=os.environ.get("DAILY_SITE_DIR", "/srv/daily/site"))
+    vbf.add_argument("--fav-dir", default=FAV)
+    vbf.add_argument("--git-ref")
+    vbf.add_argument("--embed", action="store_true")
+    vre = sp.add_parser("vault-reindex-embed")
+    vre.add_argument("--batch-size", type=int, default=24)
+    vre.add_argument("--status")
+    vse = sp.add_parser("vault-search")
+    vse.add_argument("query", nargs="?", default="")
+    vse.add_argument("--platform")
+    vse.add_argument("--category")
+    vse.add_argument("--limit", type=int, default=6)
+    vse.add_argument("--include-recommended", action="store_true")
+    sp.add_parser("vault-stats")
 
     ar = p.parse_args(argv)
     c = connect(ar.db)
@@ -2007,6 +2043,15 @@ def main(argv=None):
             _out(save_weekly_theme(c, th, strict=not ar.no_strict))
         elif ar.cmd == "theme-current":
             _out(get_current_theme(c, week=ar.week) or {})
+        elif ar.cmd == "vault-backfill":
+            _out(design_vault.backfill(c, data_dir=ar.data_dir, site_dir=ar.site_dir, fav_dir=ar.fav_dir, git_ref=ar.git_ref, with_embed=ar.embed))
+        elif ar.cmd == "vault-reindex-embed":
+            sts = tuple(x.strip() for x in ar.status.split(",") if x.strip()) if ar.status else None
+            _out(design_embed.sync_embeddings(c, batch_size=ar.batch_size, statuses=sts))
+        elif ar.cmd == "vault-search":
+            _out(design_vault.search_elements(c, query=ar.query, platform=ar.platform, category=ar.category, include_recommended=ar.include_recommended, limit=ar.limit))
+        elif ar.cmd == "vault-stats":
+            _out(design_vault.catalog(c))
     except ValueError as ex:
         print(json.dumps({"error": str(ex)}, ensure_ascii=False))
         return 2
