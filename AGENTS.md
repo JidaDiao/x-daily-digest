@@ -3,7 +3,7 @@
 系统自 **2026-12-10** 起升级为 **「后台静默囤料 + 抖音式全屏信息流 + 每周主题皮肤」**：
 - **无每日打卡负担**：取消日历三环签到、取消 12:00 强制每日推送打卡、彻底移除周六副业精选。
 - **数据照常每天采集并持久化入库**：用户随时打开手机门户 `https://daily.jidadiao.fun`，像刷抖音一样竖滑浏览，越刷越准。
-- **LLM Token 统一归 Muse**：本仓库与 VPS 侧零 LLM API Key，具体协议见 [docs/muse-protocol.md](docs/muse-protocol.md)。
+- **LLM Token 统一归 Muse**：本仓库严禁提交任何 API Key；常规 LLM 生成/改写任务统一归 Muse，VPS 侧仅允许通过 `/etc/daily/api.env`（权限 `600`）配置可选的 Embedding 向量化端点（阿里百炼或自托管双 3090 OpenAI 兼容服务），具体协议见 [docs/muse-protocol.md](docs/muse-protocol.md)。
 
 ---
 
@@ -12,12 +12,13 @@
 | 角色 | 仓库路径（唯一真源） | VPS 路径 |
 |---|---|---|
 | 公共路径解析 | `src/dd_common/paths.py` | — |
-| 门户、信息流 API、偏好学习 v2 | `src/daily-portal/bin/` (`api.py`, `prefs.py`, `learning.py`, `feed_ranker.py`, `build.py`) | `/srv/daily/bin/` |
+| 门户、信息流 API、偏好学习 v2 & Design Vault | `src/daily-portal/bin/` (`api.py`, `prefs.py`, `learning.py`, `feed_ranker.py`, `design_vault.py`, `design_embed.py`, `design_synonyms.py`, `build.py`) | `/srv/daily/bin/` |
+| Design Vault MCP Server & Skill | `src/design-vault-mcp/` (`server.py`, `vault_client.py`, `cli.py`) & `skills/design-vault/` | —（开发机直连 HTTPS） |
 | 信息流前端 & 皮肤 & 信号脚本 | `src/daily-portal/web/` (`feed.html`, `themes/`, `news-signal.js`) | `/srv/daily/www/` |
 | 公开源并发采集器 | `src/daily-portal/collectors/collect.py` & `src/daily-portal/etc/sources.yaml` | `/srv/daily/etc/` |
 | 打分与文案基线 | `src/digests/lib/` (`score.py`, `pick-rules.md`, `copy-prompt.md`, `pref-summary.py`) | — |
 | 设计灵感 2.0 | `src/design/` (`build.py`, `template.html`, `sources.yaml`, `tools/fetch_pool.py`, `design-feedback.js`) | — |
-| 偏好库（不入库） | — | `/srv/daily/data/prefs.db`（Schema v6） |
+| 偏好库（不入库） | — | `/srv/daily/data/prefs.db`（Schema v7） |
 
 ---
 
@@ -55,4 +56,4 @@
 - 严禁提交密钥、token、私钥、`prefs.db` 数据、`/etc/daily/*.env`、`local-data/`
 - 严禁 force push，严禁修改 `gh-pages` 历史页面已发布的 `data-sig-id`
 - 严禁在本机跑 VPS 专用的 `sync.sh`
-- 严禁在本仓库或 VPS 脚本内引入 LLM API Key 调用（LLM Token 全部交由 Muse 处理）
+- 严禁在代码仓库内硬编码或提交任何 LLM / Embedding API Key；常规 LLM 推理仍统一归 Muse，VPS 侧仅允许通过 `/etc/daily/api.env` 可选配置 Design Vault Embedding 端点（阿里百炼或自托管双 3090 OpenAI 兼容 API）

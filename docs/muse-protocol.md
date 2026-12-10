@@ -87,6 +87,14 @@ Content-Type: application/json
 - 优先检查用户个人 **Mobbin Collections**（`mobbin list_collections` / `get_collection_contents`），再结合多源设计站（Godly / 60fps / Design Spells / Refero / macOS 原生应用等），遵守 30 天冷却；
 - `Web` 和 `macOS` 生成可交互 Live Demo（支持 `knobs` 与可复制 `code`）；`App` 使用 Mobbin 原图或外置压缩 `.mp4`（不内联 base64）；
 - 若同步产出静态页：运行 `python3 src/design/build.py DATE --export-feed /tmp/design-feed.json --check`，然后将 `/tmp/design-feed.json` POST 到 `/api/feed/ingest`。
+- 可选在 `<!--meta ...-->` 中直接附带 Design Vault 语义字段，便于 Agent 按功能检索：`category`（8 大类之一）、`patterns`、`use_cases`、`aesthetic`、`motion_level`（`none|subtle|expressive`）、`surface_tone`（`light|dark|dual|any`）、`design_principle`、`retrieval_queries`（3–5 条去品牌中英任务问句）及 `adapt_notes` / `avoid_when` / `atoms`（1–4 个按设计思路拆解的原子件）。
+
+### 第 3.5 步：Design Vault 按需语义补标与原子拆解（解耦调用方）
+
+对尚未补标或未拆解的高信号条目（`status IN ('favorite','avoid')`），Muse（或百炼 / 自托管脚本）可周期性拉取队列并写回：
+- 拉取待处理队列：`GET https://daily.jidadiao.fun/api/design/elements/unenriched?limit=20`（需 `DAILY_API_TOKEN`）
+- 批量写回语义字段、`retrieval_queries` 与 `1–4` 个 `atoms[]`（每项含 `title`、`atom_role` ∈ `structure|affordance|state_cue|motion|surface|choreography`、`design_principle`、`pairs_with` 及可选 `css`/`js`）：
+  `POST https://daily.jidadiao.fun/api/design/elements/enrich`（入库后服务端异步补算三视角向量）。
 
 ### 第 4 步：每周一生成本周主题皮肤包
 

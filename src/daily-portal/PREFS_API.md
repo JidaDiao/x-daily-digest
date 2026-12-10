@@ -182,3 +182,23 @@ curl -s -H "Authorization: Bearer $DAILY_API_TOKEN" 'https://daily.jidadiao.fun/
 | `profile()` 增加 `keys` 段 | 给 12:00 例程 |
 
 浏览器 `POST /api/signal` 允许 `action=dismiss`。
+
+## v7 变更（2026-12-10）Design Vault 统一设计资产索引与检索
+
+- 新增表：`design_elements`（两层粒度 `entry` / `atom`）、`design_element_aliases`（归一 3 套历史 `item_id` 与 `slug` / `token:*`）、`design_elements_fts`（`unicode61` + CJK 2-gram + 双语 UI 同义词）、`design_element_embeddings`（按 `(element_id, slot, model, dim)` 存储 L2 归一化 `float16` 向量，支持 `intent` / `mechanism` / `vibe` 并预留 `visual`）、`design_usage_log`。
+- 鉴权隔离：读取端点与 `POST /api/design/usage` 接受只读 `DAILY_VAULT_TOKEN` 或完整 `DAILY_API_TOKEN`；写端点与 `unenriched` 仅接受完整 `DAILY_API_TOKEN`。`DAILY_VAULT_ALLOW_USAGE=0` 可关闭采纳记录。
+- 向量后端：通过 `/etc/daily/api.env` 配置 `DAILY_EMBED_BASE_URL` / `DAILY_EMBED_API_KEY` / `DAILY_EMBED_MODEL` / `DAILY_EMBED_DIM`（兼容阿里百炼 `text-embedding-v4` 与双 3090 自托管 `Qwen/Qwen3-Embedding-4B/8B`）；未配置或超时自动降级纯 FTS5。
+
+| 方法与路径 | 鉴权 | 说明 |
+|---|---|---|
+| `GET /api/design/catalog` | 只读 | 返回收藏分布、Top `patterns`、向量覆盖率与 `avoid_guardrails` |
+| `GET / POST /api/design/search` | 只读 | 支持 `q` / `intent_query` / `mechanism_query` / `vibe_query`、`weight_preset`、`diversity`、`max_per_parent` 及各 Facet 过滤，附带 `avoid_matches` |
+| `POST /api/design/match` | 只读 | 批量匹配 1–6 个功能槽位（合并为单次 batch embedding 请求）并返回风格兼容性提示 |
+| `GET /api/design/elements/<id>` | 只读 | 支持任意别名，默认省略 `demo_html`（`?include_demo=1` 开启），附带 `parent` / `atoms` / `pairs_with_details` |
+| `GET /api/design/media/<id>/<idx>` | 只读 | 返回受目录隔离校验的素材文件，旧 `.mp4.b64` 自动解码为 `video/mp4` |
+| `GET /api/design/export` | 只读 | 导出规范化快照（支持 `?since=`、`?include_demo=0\|1`） |
+| `POST /api/design/usage` | 只读 | 记录 Agent 采纳日志至 `design_usage_log` |
+| `GET /api/design/elements/unenriched` | 完整 | 拉取待补标或待原子拆解的 `favorite` / `avoid` 队列 |
+| `POST /api/design/elements` | 完整 | 手工/录屏收藏直写（可选附 1–4 个 `atoms`），异步入队向量化 |
+| `POST /api/design/elements/enrich` | 完整 | 批量写回语义标注、`retrieval_queries` 与 1–4 个 `atoms`，异步入队向量化 |
+| `POST /api/design/reindex-embed` | 完整 | 触发增量/全量异步向量补算（`sync: true` 可同步执行） |
