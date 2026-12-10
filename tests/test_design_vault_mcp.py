@@ -6,10 +6,12 @@ import json
 import os
 import shutil
 import sqlite3
+import subprocess
 import sys
 import tempfile
 import unittest
 from pathlib import Path
+from unittest import mock
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "src" / "daily-portal" / "bin"))
@@ -18,7 +20,7 @@ sys.path.insert(0, str(ROOT / "src" / "design-vault-mcp"))
 import design_embed as demb  # noqa: E402
 import design_vault as dv  # noqa: E402
 import server as mcp_server  # noqa: E402
-from vault_client import VaultClient  # noqa: E402
+from vault_client import VaultClient, _extract_keyframes  # noqa: E402
 
 
 def _fake_vec(text: str, dim: int = 6) -> list[float]:
@@ -263,6 +265,118 @@ class DesignEmbedAndMcpTests(unittest.TestCase):
         skip = rcli.record_usage("atom:pill-a", "p", "f")
         self.assertTrue(skip["skipped"])
         self.assertEqual(seen_urls[0], ("POST", "https://daily.example/api/design/search", "Bearer tok-1"))
+
+    def test_debrand_respects_ascii_word_boundaries(self):
+        on_cards = demb.build_aspect_cards({
+            "brand": "On", "title": "On · button transition",
+            "summary": "On icon action motion feedback button",
+        }, model="m", dim=6)
+        self.assertIn("button transition", on_cards["intent"][0])
+        self.assertIn("icon action motion", on_cards["intent"][0])
+        self.assertNotRegex(on_cards["intent"][0], r"(?<![A-Za-z])On(?![A-Za-z])")
+
+        arc_cards = demb.build_aspect_cards({"brand": "Arc", "title": "Arc search bar", "summary": "Arc instant search"}, model="m", dim=6)
+        self.assertIn("search bar", arc_cards["intent"][0])
+        self.assertIn("instant search", arc_cards["intent"][0])
+
+    def test_embed_batch_chunking_per_chunk_commit_and_validation(self):
+        chunk_sizes = []
+        cfg = {**self.cfg, "max_batch": 4}
+
+        def chunk_transport(inputs, cf):
+            chunk_sizes.append(len(inputs))
+            return [_fake_vec(t, dim=6) for t in inputs]
+
+        items = [("intent", f"query-{i}") for i in range(9)]
+        out = demb.embed_batch(items, is_query=True, cfg=cfg, transport=chunk_transport)
+        self.assertEqual(len(out), 9)
+        self.assertEqual(chunk_sizes, [4, 4, 1])
+
+        # sync_embeddings 在下次 HTTP 调用前已 commit，且第二批失败不回滚第一批
+        seen_in_tx = []
+
+        def flaky_transport(inputs, cf):
+            seen_in_tx.append(self.c.in_transaction)
+            if len(seen_in_tx) == 2:
+                raise TimeoutError("chunk2 failed")
+            return [_fake_vec(t, dim=6) for t in inputs]
+
+        stats = demb.sync_embeddings(self.c, batch_size=3, cfg=cfg, transport=flaky_transport)
+        self.assertTrue(all(flag is False for flag in seen_in_tx))
+        self.assertEqual(stats["embedded"], 15)
+        self.assertEqual(stats["errors"], 3)
+
+        # NaN / Inf / 短维度 / 长度不匹配 / None 均安全降级为 None，不抛异常也不写缓存
+        demb.clear_query_cache()
+        for bad_fn in (
+            lambda inp, cf: [[float("nan")] * 6 for _ in inp],
+            lambda inp, cf: [[float("inf")] * 6 for _ in inp],
+            lambda inp, cf: [[1.0, 2.0] for _ in inp],
+            lambda inp, cf: [],
+            lambda inp, cf: [None for _ in inp],
+        ):
+            self.assertIsNone(demb.embed_batch([("intent", "bad-check")], is_query=True, cfg=cfg, transport=bad_fn))
+
+        # 全零向量不落库且计入 errors
+        self.c.execute("DELETE FROM design_element_embeddings")
+        self.c.commit()
+        zstats = demb.sync_embeddings(self.c, element_ids=["atom:pill-a"], cfg=cfg, transport=lambda inp, cf: [[0.0] * 6 for _ in inp])
+        self.assertEqual(zstats["embedded"], 0)
+        self.assertEqual(zstats["errors"], 3)
+
+        # _http_embed 校验 index 集合严格为 0..n-1
+        bad_payload = json.dumps({"data": [{"index": 0, "embedding": [1.0] * 6}, {"index": 0, "embedding": [1.0] * 6}]}).encode("utf-8")
+        with mock.patch("urllib.request.urlopen", return_value=_FakeResp(200, bad_payload)):
+            with self.assertRaises(ValueError):
+                demb._http_embed(["a", "b"], cfg)
+
+    def test_match_slots_and_search_fail_fast_on_upstream_error(self):
+        demb.clear_query_cache()
+        calls = 0
+
+        def failing(inputs, cf):
+            nonlocal calls
+            calls += 1
+            raise TimeoutError("down")
+
+        mres = dv.match_slots(
+            self.c, goal="dashboard", platform="web",
+            slots=[
+                {"slot": f"s{i}", "intent_query": f"intent {i}", "mechanism_query": f"mech {i}", "vibe_query": f"vibe {i}"}
+                for i in range(3)
+            ],
+            embed_cfg=self.cfg, transport=failing,
+        )
+        self.assertEqual(calls, 1)
+        self.assertTrue(all(s["mode"] == "lexical_fts5" for s in mres["slots"]))
+
+        calls = 0
+        sres = dv.search_elements(self.c, query="柔影", embed_cfg=self.cfg, transport=failing)
+        self.assertEqual(calls, 1)
+        self.assertEqual(sres["mode"], "lexical_fts5")
+
+    def test_remote_record_usage_non_json_local_allowlist_and_ffmpeg_timeout(self):
+        rcli = VaultClient(mode="remote", base_url="https://daily.example", token="tok-1", opener=lambda req, timeout=15.0: _FakeResp(502, b"<html>Bad Gateway</html>", "text/html"))
+        with self.assertRaises(RuntimeError) as ctx:
+            rcli.record_usage("atom:pill-a", "p", "f")
+        self.assertIn("HTTP 502", str(ctx.exception))
+
+        (self.site_dir / "design" / "secret.html").write_text("<html>nope</html>", encoding="utf-8")
+        dv.upsert_element(self.c, {
+            "element_id": "atom:bad-media", "title": "Bad Media", "status": "favorite",
+            "media": [{"kind": "image", "src": "/design/secret.html"}],
+        }, commit=True)
+        lcli = VaultClient(mode="local", db_path=self.db_path, media_dir=self.media_dir, site_dir=str(self.site_dir))
+        self.assertEqual(lcli.get_element("atom:bad-media", download_media=True)["local_media"], [])
+
+        vid = self.tmp / "sample.mp4"
+        vid.write_bytes(b"FAKE")
+        kf_dir = self.tmp / "kf"
+        kf_dir.mkdir()
+        with mock.patch("shutil.which", side_effect=lambda name: f"/usr/bin/{name}"), \
+             mock.patch("subprocess.run", side_effect=subprocess.TimeoutExpired(cmd="ffmpeg", timeout=15)):
+            self.assertEqual(_extract_keyframes(str(vid), str(kf_dir), "media-0"), [])
+        self.assertEqual(list(kf_dir.iterdir()), [])
 
 
 if __name__ == "__main__":

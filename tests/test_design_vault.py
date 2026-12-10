@@ -348,7 +348,20 @@ class DesignVaultTests(unittest.TestCase):
         st, hdrs, raw = _call_api("GET", "/api/design/media/design%3A2026-11-25%3Acrumbl-stepper/0", token="vault-readonly-token")
         self.assertEqual(st, 200)
         self.assertEqual(hdrs.get("content-type"), "video/mp4")
+        self.assertEqual(hdrs.get("x-content-type-options"), "nosniff")
         self.assertEqual(raw, b"FAKE-MP4-BYTES")
+
+        # 非媒体后缀拒绝读取
+        c = prefs.connect()
+        try:
+            dv.upsert_element(c, {
+                "element_id": "design:2026-11-25:html-probe", "title": "Probe", "status": "favorite",
+                "media": [{"kind": "image", "src": "/design/2026-11-25.html"}],
+            }, commit=True)
+        finally:
+            c.close()
+        st, _, _ = _call_api("GET", "/api/design/media/design%3A2026-11-25%3Ahtml-probe/0", token="vault-readonly-token")
+        self.assertEqual(st, 404)
 
         # usage 开关校验
         st, _, raw = _call_api("POST", "/api/design/usage", body={"element_id": "atom:things-soft-shadow", "project": "demo", "feature": "card"}, token="vault-readonly-token")
@@ -374,6 +387,171 @@ class DesignVaultTests(unittest.TestCase):
         self.assertTrue(json.loads(raw)["ok"])
         st, _, _ = _call_api("GET", "/api/design/elements/unenriched", token="admin-secret-token")
         self.assertEqual(st, 200)
+
+        # reindex-embed 非法 batch_size 返回 400
+        st, _, _ = _call_api("POST", "/api/design/reindex-embed", body={"sync": True, "batch_size": "oops"}, token="admin-secret-token")
+        self.assertEqual(st, 400)
+
+    def test_alias_isolation_same_brand_chinese_and_atom_namespace(self):
+        c = prefs.connect()
+        try:
+            for title in ("Linear · 筛选栏", "Linear · 命令面板", "毛玻璃顶栏", "弹簧底部弹窗"):
+                dt = "2026-12-01"
+                eid = dv.py_design_item_id(dt, title)
+                dv.upsert_element(c, {
+                    "element_id": eid,
+                    "canonical_key": dv.canonical_key_for_entry(dt, title, None),
+                    "granularity": "entry",
+                    "source_origin": "gh_pages",
+                    "title": title,
+                    "brand": dv.brand_of(title),
+                    "date": dt,
+                    "status": "favorite",
+                }, aliases=dv.aliases_for_entry(dt, title, item_id=eid), commit=False)
+            c.commit()
+            rows = c.execute("SELECT element_id, title FROM design_elements WHERE granularity='entry' AND date='2026-12-01'").fetchall()
+            self.assertEqual(len(rows), 4)
+
+            p1, p2 = rows[0]["element_id"], rows[1]["element_id"]
+            r1 = dv.apply_enrichment(c, [{"element_id": p1, "atoms": [
+                {"id": "1", "title": "原子甲", "atom_role": "motion", "design_principle": "p1", "pairs_with": ["中文"]},
+                {"id": "中文", "title": "原子乙", "atom_role": "state_cue", "design_principle": "p2"},
+            ]}])
+            r2 = dv.apply_enrichment(c, [{"element_id": p2, "atoms": [
+                {"id": "1", "title": "原子丙", "atom_role": "motion", "design_principle": "p3"},
+                {"id": "中文", "title": "原子丁", "atom_role": "state_cue", "design_principle": "p4"},
+            ]}])
+            c1 = [r["element_id"] for r in c.execute("SELECT element_id FROM design_elements WHERE parent_id=?", (p1,))]
+            c2 = [r["element_id"] for r in c.execute("SELECT element_id FROM design_elements WHERE parent_id=?", (p2,))]
+            self.assertEqual(len(c1), 2)
+            self.assertEqual(len(c2), 2)
+            self.assertTrue(set(c1).isdisjoint(set(c2)))
+            self.assertEqual(len(r1["touched_ids"]), 3)
+            self.assertEqual(len(r2["touched_ids"]), 3)
+            first_atom = dv.get_element(c, c1[0])
+            self.assertIn(c1[1], first_atom["pairs_with"])
+        finally:
+            c.close()
+
+    def test_enrichment_preserved_on_backfill_and_repeat_feed_ingest_keeps_atom_fav(self):
+        c = prefs.connect()
+        try:
+            dv.backfill(c, data_dir=str(TMP_ROOT / "data"), site_dir=str(TMP_ROOT / "site"), fav_dir=str(TMP_ROOT / "favorites"))
+            dv.apply_enrichment(c, [{
+                "element_id": "design:2026-11-25:chatlab-pills",
+                "title": "精修胶囊筛选栏",
+                "summary": "精修摘要",
+                "design_principle": "平铺低选项替代下拉",
+                "adapt_notes": "对齐主题主色",
+                "avoid_when": "超过 8 项勿用",
+                "category": "navigation",
+                "motion_level": "expressive",
+                "surface_tone": "dark",
+            }])
+            # 添加 manual 条目与已被 feedback.json 标为 avoid 但残留 favorites 目录的条目
+            dv.upsert_element(c, {
+                "element_id": "design:2026-11-25:manual-keep",
+                "canonical_key": "entry:2026-11-25:url:https://manual.example",
+                "source_origin": "manual", "title": "手工保留", "url": "https://manual.example",
+                "date": "2026-11-25", "status": "favorite", "explicit_fav": 1, "enriched_by": "manual",
+            }, commit=True)
+            fb_path = TMP_ROOT / "data" / "feedback.json"
+            fb = json.loads(fb_path.read_text(encoding="utf-8"))
+            down_slug = dv.legacy_slug("2026-11-25", "OldFav · 已降级卡片")
+            fb["2026-11-25|OldFav · 已降级卡片"] = {
+                "date": "2026-11-25", "site": "OldFav · 已降级卡片", "url": "https://oldfav.example",
+                "rating": 2, "fav": False, "slug": down_slug,
+            }
+            fb["2026-11-25|ManualOverride"] = {
+                "date": "2026-11-25", "site": "手工保留", "url": "https://manual.example",
+                "rating": 1, "fav": False,
+            }
+            fb_path.write_text(json.dumps(fb, ensure_ascii=False), encoding="utf-8")
+            (TMP_ROOT / "favorites" / down_slug).mkdir(parents=True, exist_ok=True)
+            (TMP_ROOT / "favorites" / down_slug / "meta.json").write_text(
+                json.dumps({"site": "OldFav · 已降级卡片", "date": "2026-11-25", "url": "https://oldfav.example"}, ensure_ascii=False),
+                encoding="utf-8",
+            )
+
+            dv.backfill(c, data_dir=str(TMP_ROOT / "data"), site_dir=str(TMP_ROOT / "site"), fav_dir=str(TMP_ROOT / "favorites"))
+            el = dv.get_element(c, "design:2026-11-25:chatlab-pills")
+            self.assertEqual(el["title"], "精修胶囊筛选栏")
+            self.assertEqual(el["summary"], "精修摘要")
+            self.assertEqual(el["design_principle"], "平铺低选项替代下拉")
+            self.assertEqual(el["adapt_notes"], "对齐主题主色")
+            self.assertEqual(el["avoid_when"], "超过 8 项勿用")
+            self.assertEqual(el["category"], "navigation")
+            self.assertEqual(el["motion_level"], "expressive")
+            self.assertEqual(el["surface_tone"], "dark")
+            self.assertEqual(dv.get_element(c, dv.py_design_item_id("2026-11-25", "OldFav · 已降级卡片"))["status"], "avoid")
+            self.assertEqual(dv.get_element(c, "design:2026-11-25:manual-keep")["status"], "favorite")
+
+            # 先到 signal fav，再重复 ingest 带 atoms 的 feed 条目，子原子保持 favorite/explicit_fav=1
+            prefs.add_signal(c, {"source_type": "design", "action": "fav", "item_id": "design:2026-12-10:early-sig", "occurred_at": "2026-12-10T01:00:00Z"})
+            feed_item = {
+                "item_id": "design:2026-12-10:early-sig", "title": "Linear · 提前收藏条目", "date": "2026-12-10",
+                "url": "https://linear.app/early", "atoms": [{"id": "lift", "title": "轻抬反馈", "atom_role": "motion", "summary": "hover 上浮"}],
+            }
+            dv.upsert_entry_from_feed(c, feed_item, commit=True)
+            dv.upsert_entry_from_feed(c, feed_item, commit=True)
+            child = c.execute("SELECT status, explicit_fav FROM design_elements WHERE parent_id='design:2026-12-10:early-sig'").fetchone()
+            self.assertEqual(child["status"], "favorite")
+            self.assertEqual(child["explicit_fav"], 1)
+        finally:
+            c.close()
+
+    def test_sync_signal_state_clears_avoid_reason_and_child_pref_fields(self):
+        c = prefs.connect()
+        try:
+            dv.upsert_entry_from_feed(c, {
+                "item_id": "design:2026-12-10:sig-card", "title": "Acme · 状态同步卡", "date": "2026-12-10",
+                "atoms": [
+                    {"id": "active-a", "title": "活跃原子", "atom_role": "motion", "summary": "弹簧"},
+                    {"id": "arch-a", "title": "归档原子", "atom_role": "surface", "summary": "旧版", "status": "archived"},
+                ],
+            }, commit=True)
+            prefs.add_signal(c, {"source_type": "design", "action": "dislike", "item_id": "design:2026-12-10:sig-card", "meta": {"reasons": ["太花哨"]}, "occurred_at": "2026-12-10T01:00:00Z"})
+            self.assertEqual(dv.get_element(c, "design:2026-12-10:sig-card")["avoid_reason"], "太花哨")
+            prefs.add_signal(c, {"source_type": "design", "action": "dislike", "item_id": "design:2026-12-10:sig-card", "meta": {"reasons": ["卡顿"]}, "occurred_at": "2026-12-10T02:00:00Z"})
+            self.assertEqual(dv.get_element(c, "design:2026-12-10:sig-card")["avoid_reason"], "卡顿")
+            prefs.add_signal(c, {"source_type": "design", "action": "fav", "item_id": "design:2026-12-10:sig-card", "occurred_at": "2026-12-10T03:00:00Z"})
+            self.assertIsNone(dv.get_element(c, "design:2026-12-10:sig-card")["avoid_reason"])
+            prefs.add_signal(c, {"source_type": "design", "action": "unfav", "item_id": "design:2026-12-10:sig-card", "occurred_at": "2026-12-10T04:00:00Z"})
+            prefs.add_signal(c, {"source_type": "design", "action": "unvote", "item_id": "design:2026-12-10:sig-card", "occurred_at": "2026-12-10T05:00:00Z"})
+            active = c.execute("SELECT status, explicit_fav, rating, fav_at FROM design_elements WHERE element_id LIKE '%active-a'").fetchone()
+            archived = c.execute("SELECT status FROM design_elements WHERE element_id LIKE '%arch-a'").fetchone()
+            self.assertEqual((active["status"], active["explicit_fav"], active["rating"], active["fav_at"]), ("recommended", 0, None, None))
+            self.assertEqual(archived["status"], "archived")
+        finally:
+            c.close()
+
+    def test_ensure_schema_preserves_transaction_and_pattern_prefilter(self):
+        c = prefs.connect()
+        try:
+            c.execute("INSERT INTO design_elements(element_id, canonical_key, granularity, source_origin, title, status, updated_at) VALUES('atom:tx-probe','atom:tx-probe','atom','manual','tx','favorite','2026-12-10T00:00:00Z')")
+            self.assertTrue(c.in_transaction)
+            dv.ensure_schema(c, commit=False)
+            self.assertTrue(c.in_transaction)
+            c.rollback()
+            self.assertIsNone(dv.get_element(c, "atom:tx-probe"))
+
+            for i in range(64):
+                dv.upsert_element(c, {
+                    "element_id": f"atom:bulk-{i:02d}", "granularity": "atom", "title": f"普通原子 {i}",
+                    "status": "favorite", "explicit_fav": 1, "rating": 5, "date": "2026-12-09",
+                }, commit=False)
+            dv.upsert_element(c, {
+                "element_id": "atom:rare-65", "granularity": "atom", "title": "尾位稀缺模式",
+                "status": "favorite", "explicit_fav": 0, "rating": 4, "date": "2026-11-01",
+                "patterns": ["rare-pattern"],
+            }, commit=False)
+            c.commit()
+            res = dv.search_elements(c, pattern="rare-pattern", granularity="ATOM", limit=5)
+            self.assertEqual([x["element_id"] for x in res["items"]], ["atom:rare-65"])
+            empty_res = dv.search_elements(c, pattern="nonexistent-pattern", query="胶囊", limit=5)
+            self.assertEqual(empty_res["mode"], "empty")
+        finally:
+            c.close()
 
 
 if __name__ == "__main__":
