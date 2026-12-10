@@ -9,6 +9,7 @@
 """
 from __future__ import annotations
 
+import base64
 import datetime
 import hmac
 import json
@@ -19,15 +20,18 @@ import subprocess
 import sys
 import threading
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
-from urllib.parse import parse_qs, urlsplit
+from urllib.parse import parse_qs, unquote, urlsplit
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 from common import DATA, FAV, SITE, STORE, WWW, find_themes_dir, load, materialize, qualifies, save, slug  # noqa: E402
+import design_embed  # noqa: E402
+import design_vault  # noqa: E402
 import feed_ranker  # noqa: E402
 import learning  # noqa: E402
 import prefs  # noqa: E402
 
 TOKEN = os.environ.get("DAILY_API_TOKEN", "")
+VAULT_TOKEN = os.environ.get("DAILY_VAULT_TOKEN", "")
 LOCK = threading.Lock()
 READ = DATA + "/read.json"
 HITS: dict[str, list[float]] = {}
@@ -76,6 +80,9 @@ VALID_REASONS = set(learning.DISLIKE_REASONS) | set(learning.LIKE_REASONS)
 
 def pdb():
     return prefs.connect()
+
+
+EMBED_QUEUE = design_embed.AsyncEmbedQueue(pdb)
 
 
 def plog(fn, *a):
@@ -224,6 +231,8 @@ class H(BaseHTTPRequestHandler):
             return self.theme_current_get(u)
         if path in ("/api/profile", "/api/memories", "/api/search", "/api/memory-evidence", "/api/learned", "/api/preference-brief"):
             return self.prefs_get()
+        if path.startswith("/api/design/"):
+            return self.design_get(u)
         if STATIC_ENABLED:
             return self.serve_static(path)
         self.j(404, {"error": "not found"})
@@ -245,6 +254,8 @@ class H(BaseHTTPRequestHandler):
             return self.theme_weekly_post()
         if path == "/api/memory/invalidate":
             return self.mem_invalidate()
+        if path.startswith("/api/design/"):
+            return self.design_post(path)
         if not path.startswith("/api/favorite"):
             return self.j(404, {"error": "not found"})
         if not self.authed():
@@ -330,6 +341,13 @@ class H(BaseHTTPRequestHandler):
     def authed(self):
         auth = self.headers.get("Authorization", "")
         return bool(TOKEN) and hmac.compare_digest(auth, "Bearer " + TOKEN)
+
+    def authed_vault_read(self):
+        if self.authed():
+            return True
+        vt = VAULT_TOKEN or os.environ.get("DAILY_VAULT_TOKEN", "")
+        auth = self.headers.get("Authorization", "")
+        return bool(vt) and hmac.compare_digest(auth, "Bearer " + vt)
 
     def _browser_guard(self, limit_n=60, bucket="b:"):
         if self.authed():
@@ -496,6 +514,9 @@ class H(BaseHTTPRequestHandler):
             return self.j(400, {"error": str(e)})
         finally:
             c.close()
+        design_ids = res.pop("design_ids", None)
+        if design_ids:
+            EMBED_QUEUE.enqueue(design_ids)
         self.j(200, {"ok": True, **res})
 
     def signal(self):
@@ -547,6 +568,8 @@ class H(BaseHTTPRequestHandler):
                 c.close()
         except ValueError as e:
             return self.j(400, {"error": str(e)})
+        if d.get("source_type") == "design" and d.get("item_id") and d.get("action") == "comment":
+            EMBED_QUEUE.enqueue([d["item_id"]])
         self.j(200, {"ok": True, **r})
 
     def prefs_get(self):
@@ -666,6 +689,290 @@ class H(BaseHTTPRequestHandler):
         finally:
             c.close()
         self.j(200, {"ok": True, **o})
+
+    def _parse_bool_opt(self, val):
+        if val is None or val == "":
+            return None
+        if isinstance(val, bool):
+            return val
+        s = str(val).strip().lower()
+        if s in ("1", "true", "yes"):
+            return True
+        if s in ("0", "false", "no"):
+            return False
+        return None
+
+    def _safe_under(self, root_dir: str, rel: str) -> str | None:
+        if not root_dir or not rel or ".." in rel or "\x00" in rel:
+            return None
+        real_root = os.path.realpath(root_dir)
+        real_cand = os.path.realpath(os.path.join(real_root, rel.lstrip("/")))
+        if real_cand != real_root and real_cand.startswith(real_root + os.sep) and os.path.isfile(real_cand):
+            return real_cand
+        return None
+
+    def _design_media_get(self, raw_id: str, raw_idx: str):
+        if not raw_idx.isdigit():
+            return self.j(400, {"error": "index"})
+        idx = int(raw_idx)
+        c = pdb()
+        try:
+            el = design_vault.get_element(c, raw_id, include_demo=False)
+        finally:
+            c.close()
+        if not el:
+            return self.j(404, {"error": "not found"})
+        media = el.get("media") or ((el.get("parent") or {}).get("media") or [])
+        if idx < 0 or idx >= len(media):
+            return self.j(404, {"error": "media not found"})
+        entry = media[idx]
+        fp = None
+        if entry.get("fav_file"):
+            fp = self._safe_under(FAV, str(entry["fav_file"]))
+        src = str(entry.get("src") or "")
+        if not fp and src.startswith("/favorites/"):
+            fp = self._safe_under(FAV, src[len("/favorites/"):])
+        if not fp and src.startswith("/design/"):
+            rel = src[len("/design/"):]
+            fp = self._safe_under(os.path.join(SITE, "design"), rel)
+            if not fp and STATIC_ENABLED:
+                fp = self._safe_under(STATIC_DESIGN_DIR, rel)
+        if not fp:
+            return self.j(404, {"error": "media file unavailable"})
+        if os.path.getsize(fp) > 25 * 1024 * 1024:
+            return self.j(413, {"error": "media too large"})
+        with open(fp, "rb") as mf:
+            raw = mf.read()
+        is_b64 = fp.lower().endswith(".b64") or entry.get("encoded") == "b64"
+        if is_b64:
+            stripped = raw.strip()
+            if stripped.startswith(b"data:") and b"," in stripped[:120]:
+                stripped = stripped.split(b",", 1)[1]
+            try:
+                raw = base64.b64decode(stripped)
+            except Exception:
+                return self.j(500, {"error": "corrupt b64 media"})
+            name_for_mime = fp[:-4] if fp.lower().endswith(".b64") else fp + ".mp4"
+        else:
+            name_for_mime = fp
+        ctype, _ = mimetypes.guess_type(name_for_mime)
+        self.send_response(200)
+        self.send_header("Content-Type", ctype or ("video/mp4" if is_b64 else "application/octet-stream"))
+        self.send_header("Cache-Control", "private, max-age=3600")
+        self.send_header("Content-Length", str(len(raw)))
+        self.end_headers()
+        self.wfile.write(raw)
+
+    def design_get(self, u):
+        path = u.path
+        if path == "/api/design/elements/unenriched":
+            if not self.authed():
+                return self.j(401, {"error": "auth"})
+            q = {k: v[0][:100] for k, v in parse_qs(u.query).items()}
+            try:
+                lim = max(1, min(100, int(q.get("limit", "20"))))
+            except ValueError:
+                return self.j(400, {"error": "limit"})
+            inc_rec = self._parse_bool_opt(q.get("include_recommended")) is True
+            c = pdb()
+            try:
+                items = design_vault.list_unenriched(c, limit=lim, include_recommended=inc_rec)
+            finally:
+                c.close()
+            return self.j(200, {"count": len(items), "items": items})
+
+        if not self.authed_vault_read():
+            return self.j(401, {"error": "auth"})
+        if self.limited(90, "dv:"):
+            return self.j(429, {"error": "rate"})
+        q = {k: v[0][:400] for k, v in parse_qs(u.query).items()}
+
+        if path == "/api/design/catalog":
+            c = pdb()
+            try:
+                res = design_vault.catalog(c, platform=q.get("platform"))
+            finally:
+                c.close()
+            return self.j(200, res)
+
+        if path == "/api/design/search":
+            try:
+                lim = max(1, min(25, int(q.get("limit", "6"))))
+                div = float(q.get("diversity", "0.28"))
+                mpp = int(q.get("max_per_parent", "2"))
+            except ValueError:
+                return self.j(400, {"error": "invalid numeric param"})
+            c = pdb()
+            try:
+                res = design_vault.search_elements(
+                    c,
+                    query=q.get("q", ""),
+                    intent_query=q.get("intent_q", q.get("intent_query", "")),
+                    mechanism_query=q.get("mechanism_q", q.get("mechanism_query", "")),
+                    vibe_query=q.get("vibe_q", q.get("vibe_query", "")),
+                    weight_preset=q.get("weight_preset", "auto"),
+                    diversity=div,
+                    platform=q.get("platform"),
+                    category=q.get("category"),
+                    atom_role=q.get("atom_role"),
+                    pattern=q.get("pattern"),
+                    focus=q.get("focus"),
+                    motion_level=q.get("motion_level"),
+                    surface_tone=q.get("surface_tone"),
+                    granularity=q.get("granularity", "all"),
+                    status=q.get("status", "favorite"),
+                    include_recommended=self._parse_bool_opt(q.get("include_recommended")) is True,
+                    has_code=self._parse_bool_opt(q.get("has_code")),
+                    max_per_parent=mpp,
+                    limit=lim,
+                )
+            finally:
+                c.close()
+            return self.j(200, res)
+
+        if path == "/api/design/export":
+            inc_demo = self._parse_bool_opt(q.get("include_demo")) is True
+            c = pdb()
+            try:
+                res = design_vault.export_snapshot(c, since=q.get("since"), include_demo=inc_demo)
+            finally:
+                c.close()
+            return self.j(200, res)
+
+        mm = re.fullmatch(r"/api/design/media/([^/]+)/(\d{1,3})", path)
+        if mm:
+            return self._design_media_get(unquote(mm.group(1)), mm.group(2))
+
+        if path.startswith("/api/design/elements/"):
+            raw_id = unquote(path[len("/api/design/elements/"):]).strip("/")
+            if not raw_id or "/" in raw_id:
+                return self.j(400, {"error": "element_id"})
+            inc_demo = self._parse_bool_opt(q.get("include_demo")) is True
+            c = pdb()
+            try:
+                el = design_vault.get_element(c, raw_id, include_demo=inc_demo)
+            finally:
+                c.close()
+            if not el:
+                return self.j(404, {"error": "not found"})
+            return self.j(200, el)
+
+        return self.j(404, {"error": "not found"})
+
+    def design_post(self, path: str):
+        if path in ("/api/design/search", "/api/design/match", "/api/design/usage"):
+            if not self.authed_vault_read():
+                return self.j(401, {"error": "auth"})
+            if self.limited(90, "dvp:"):
+                return self.j(429, {"error": "rate"})
+            code, d = self.body(65536)
+            if code != 200:
+                return self.j(code, {"error": d})
+            if path == "/api/design/usage":
+                if (os.environ.get("DAILY_VAULT_ALLOW_USAGE") or "1").strip().lower() in ("0", "false", "no"):
+                    return self.j(403, {"error": "usage logging disabled"})
+                c = pdb()
+                try:
+                    res = design_vault.record_usage(c, str(d.get("element_id") or ""), str(d.get("project") or ""), str(d.get("feature") or ""), d.get("note"))
+                except ValueError as e:
+                    return self.j(400, {"error": str(e)})
+                finally:
+                    c.close()
+                return self.j(200, res)
+            c = pdb()
+            try:
+                if path == "/api/design/search":
+                    res = design_vault.search_elements(
+                        c,
+                        query=str(d.get("query") or d.get("q") or ""),
+                        intent_query=str(d.get("intent_query") or ""),
+                        mechanism_query=str(d.get("mechanism_query") or ""),
+                        vibe_query=str(d.get("vibe_query") or ""),
+                        weight_preset=str(d.get("weight_preset") or "auto"),
+                        diversity=float(d.get("diversity", 0.28)),
+                        platform=d.get("platform"),
+                        category=d.get("category"),
+                        atom_role=d.get("atom_role"),
+                        pattern=d.get("pattern"),
+                        focus=d.get("focus"),
+                        motion_level=d.get("motion_level"),
+                        surface_tone=d.get("surface_tone"),
+                        granularity=str(d.get("granularity") or "all"),
+                        status=str(d.get("status") or "favorite"),
+                        include_recommended=bool(d.get("include_recommended")),
+                        has_code=self._parse_bool_opt(d.get("has_code")),
+                        max_per_parent=int(d.get("max_per_parent", 2)),
+                        limit=int(d.get("limit", 6)),
+                    )
+                else:
+                    res = design_vault.match_slots(
+                        c,
+                        goal=str(d.get("goal") or ""),
+                        platform=str(d.get("platform") or "web"),
+                        slots=d.get("slots") or [],
+                        surface_tone=d.get("surface_tone"),
+                        motion_level=d.get("motion_level"),
+                        diversity=float(d.get("diversity", 0.28)),
+                        include_recommended=bool(d.get("include_recommended")),
+                        limit_per_slot=int(d.get("limit_per_slot", 3)),
+                    )
+            except (ValueError, TypeError) as e:
+                return self.j(400, {"error": str(e)})
+            finally:
+                c.close()
+            return self.j(200, res)
+
+        if not self.authed():
+            return self.j(401, {"error": "auth"})
+        if self.limited(20, "dvw:"):
+            return self.j(429, {"error": "rate"})
+        code, d = self.body(512 * 1024)
+        if code != 200:
+            return self.j(code, {"error": d})
+
+        if path == "/api/design/elements":
+            c = pdb()
+            try:
+                res = design_vault.upsert_manual_element(c, d, commit=True)
+            except ValueError as e:
+                c.rollback()
+                return self.j(400, {"error": str(e)})
+            finally:
+                c.close()
+            EMBED_QUEUE.enqueue(res.get("touched_ids") or [])
+            return self.j(200, {"ok": True, **res})
+
+        if path == "/api/design/elements/enrich":
+            updates = d.get("updates") if isinstance(d.get("updates"), list) else ([d] if d.get("element_id") else None)
+            if not updates or len(updates) > 50:
+                return self.j(400, {"error": "updates must contain 1-50 items"})
+            by = str(d.get("source") or "muse")
+            c = pdb()
+            try:
+                res = design_vault.apply_enrichment(c, updates, default_by=by, commit=True)
+            except ValueError as e:
+                c.rollback()
+                return self.j(400, {"error": str(e)})
+            finally:
+                c.close()
+            EMBED_QUEUE.enqueue(res.get("touched_ids") or [])
+            return self.j(200, {"ok": True, **res})
+
+        if path == "/api/design/reindex-embed":
+            ids = d.get("element_ids")
+            if ids is not None and not isinstance(ids, list):
+                return self.j(400, {"error": "element_ids must be list"})
+            if d.get("sync") is True:
+                c = pdb()
+                try:
+                    stats = design_embed.sync_embeddings(c, element_ids=ids, batch_size=int(d.get("batch_size", 24)))
+                finally:
+                    c.close()
+                return self.j(200, {"ok": True, **stats})
+            queued = EMBED_QUEUE.enqueue(ids)
+            return self.j(200, {"ok": True, "queued": queued, "enabled": design_embed.embed_config()["enabled"]})
+
+        return self.j(404, {"error": "not found"})
 
     def serve_static(self, path: str):
         rels = ["feed.html", "index.html"] if path in ("/", "/index.html") else [path.lstrip("/")]
