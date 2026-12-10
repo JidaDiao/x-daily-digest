@@ -80,6 +80,10 @@ def embed_config() -> dict:
     dtype = (os.environ.get("DAILY_EMBED_DTYPE") or "float16").strip().lower()
     if dtype not in ("float16", "float32"):
         dtype = "float16"
+    try:
+        max_batch = max(1, min(64, int(os.environ.get("DAILY_EMBED_MAX_BATCH") or "10")))
+    except ValueError:
+        max_batch = 10
     return {
         "enabled": bool(base_url and model),
         "base_url": base_url,
@@ -89,6 +93,7 @@ def embed_config() -> dict:
         "instruct": instruct,
         "timeout": timeout,
         "dtype": dtype,
+        "max_batch": max_batch,
     }
 
 
@@ -137,7 +142,13 @@ def build_aspect_cards(row: dict, model: str = "", dim: int = 0) -> dict[str, tu
     def _debrand(s: str) -> str:
         out = _HEX_COLOR_RE.sub("", s or "")
         if brand and len(brand) >= 2:
-            out = re.sub(re.escape(brand), "", out, flags=re.I)
+            # 英文/数字品牌名加词边界，防止 On/Arc 等短品牌截坏 button/motion/search 等词
+            pat = re.escape(brand)
+            if brand[0].isascii() and brand[0].isalnum():
+                pat = r"(?<![A-Za-z0-9])" + pat
+            if brand[-1].isascii() and brand[-1].isalnum():
+                pat = pat + r"(?![A-Za-z0-9])"
+            out = re.sub(pat, "", out, flags=re.I)
         return re.sub(r"\s+", " ", out).strip()
 
     subtitle = str(row.get("subtitle") or "").strip()
@@ -200,8 +211,21 @@ def build_aspect_cards(row: dict, model: str = "", dim: int = 0) -> dict[str, tu
 
 
 def l2_normalize(vec: list[float] | tuple[float, ...], target_dim: int = 0) -> tuple[float, ...]:
-    vals = [float(x) for x in (vec[:target_dim] if target_dim and len(vec) > target_dim else vec)]
-    norm = math.sqrt(sum(x * x for x in vals))
+    if vec is None or isinstance(vec, (str, bytes)):
+        raise ValueError("embedding must be numeric sequence")
+    raw = list(vec)
+    if target_dim:
+        if len(raw) < target_dim:
+            raise ValueError(f"embedding dimension {len(raw)} < target_dim {target_dim}")
+        raw = raw[:target_dim]
+    vals = [float(x) for x in raw]
+    if not vals:
+        return ()
+    if not all(math.isfinite(x) for x in vals):
+        raise ValueError("embedding contains non-finite value")
+    norm = math.hypot(*vals)
+    if not math.isfinite(norm):
+        raise ValueError("embedding norm is non-finite")
     if norm <= 1e-12:
         return tuple(0.0 for _ in vals)
     inv = 1.0 / norm
@@ -285,7 +309,11 @@ def _http_embed(inputs: list[str], cfg: dict) -> list[list[float]]:
     rows = data.get("data")
     if not isinstance(rows, list) or len(rows) != len(inputs):
         raise ValueError("embedding response length mismatch")
-    rows_sorted = sorted(rows, key=lambda r: int(r.get("index", 0)))
+    if not all(isinstance(r, dict) and "index" in r and "embedding" in r for r in rows):
+        raise ValueError("embedding response item malformed")
+    rows_sorted = sorted(rows, key=lambda r: int(r["index"]))
+    if [int(r["index"]) for r in rows_sorted] != list(range(len(inputs))):
+        raise ValueError("embedding response indices invalid")
     return [r["embedding"] for r in rows_sorted]
 
 
@@ -329,14 +357,21 @@ def embed_batch(
 
     if pending_keys:
         formatted = [_format_input(slot, text, is_query, bool(cf.get("instruct"))) for slot, text in pending_keys]
+        max_batch = max(1, int(cf.get("max_batch") or 10))
+        target_dim = int(cf.get("dim") or 0)
+        normalized: list[tuple[float, ...]] = []
         try:
-            raw_vecs = fn(formatted, cf)
+            for start in range(0, len(formatted), max_batch):
+                sub = formatted[start : start + max_batch]
+                raw_vecs = fn(sub, cf)
+                if not isinstance(raw_vecs, list) or len(raw_vecs) != len(sub):
+                    raise ValueError("embedding batch response length mismatch")
+                for rv in raw_vecs:
+                    normalized.append(l2_normalize(rv, target_dim=target_dim))
         except Exception as ex:
             sys.stderr.write(f"design_embed: fallback to lexical ({type(ex).__name__}: {ex})\n")
             return None
-        target_dim = int(cf.get("dim") or 0)
-        for (slot, text), rv in zip(pending_keys, raw_vecs):
-            nv = l2_normalize(rv, target_dim=target_dim)
+        for (slot, text), nv in zip(pending_keys, normalized):
             for pos in pending_pos[(slot, text)]:
                 results[pos] = nv
             if is_query:
@@ -353,7 +388,7 @@ def embed_batch(
 def sync_embeddings(
     c: sqlite3.Connection,
     element_ids: list[str] | None = None,
-    batch_size: int = 24,
+    batch_size: int | None = None,
     statuses: tuple[str, ...] | None = None,
     cfg: dict | None = None,
     transport=None,
@@ -409,15 +444,18 @@ def sync_embeddings(
     errors = 0
     actual_dim = req_dim
     ts = datetime.datetime.now(datetime.timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
-    step = max(1, int(batch_size))
+    default_batch = max(1, int(cf.get("max_batch") or 10))
+    step = max(1, int(batch_size)) if batch_size is not None else default_batch
     for i in range(0, len(dirty), step):
         chunk = dirty[i : i + step]
         vecs = embed_batch([(s, t) for _, s, t, _ in chunk], is_query=False, cfg=cf, transport=transport)
         if vecs is None:
             errors += len(chunk)
             continue
+        wrote = False
         for (eid, slot, _text, thash), vec in zip(chunk, vecs):
-            if not vec:
+            if not vec or not any(vec):
+                errors += 1
                 continue
             vdim = len(vec)
             actual_dim = vdim
@@ -430,6 +468,10 @@ def sync_embeddings(
                 (eid, slot, model, vdim, dtype, thash, pack_vec(vec, dtype=dtype), ts),
             )
             embedded += 1
+            wrote = True
+        # 每批落库后立即提交，避免跨 HTTP 请求持续持有 WAL 写锁
+        if wrote:
+            c.commit()
 
     deleted = c.execute(
         "DELETE FROM design_element_embeddings WHERE element_id NOT IN (SELECT element_id FROM design_elements WHERE status != 'archived')"
