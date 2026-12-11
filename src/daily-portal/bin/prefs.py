@@ -16,6 +16,7 @@ import colorsys
 import datetime
 import hashlib
 import json
+import math
 import os
 import re
 import sqlite3
@@ -24,12 +25,16 @@ import threading
 import urllib.parse
 
 try:
+    import design_collab
     import design_embed
+    import design_synonyms
     import design_vault
     import learning
 except ImportError:
     sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+    import design_collab
     import design_embed
+    import design_synonyms
     import design_vault
     import learning
 
@@ -256,6 +261,7 @@ def migrate(c):
         CREATE TRIGGER IF NOT EXISTS sig_noupd BEFORE UPDATE ON signals BEGIN SELECT RAISE(ABORT,'signals is append-only'); END;"""
     )
     design_vault.ensure_schema(c, commit=False)
+    design_collab.ensure_schema(c, commit=False)
     c.execute("INSERT OR REPLACE INTO config VALUES('schema_version',?)", (json.dumps(SCHEMA_VERSION),))
     c.commit()
 
@@ -483,6 +489,30 @@ def upsert_item(c, item_id, url=None, title=None, summary=None, tags=None, sourc
         c.commit()
 
 
+def _safe_float(val) -> float | None:
+    if val is None or isinstance(val, bool):
+        return None
+    try:
+        f = float(val)
+    except (ValueError, TypeError):
+        return None
+    return f if math.isfinite(f) else None
+
+
+def _payload_has_media(p: dict) -> bool:
+    if not isinstance(p, dict):
+        return False
+    if any(bool(str(p.get(k) or "").strip()) for k in ("video_src", "video_b64", "poster", "preview_img", "thumb")):
+        return True
+    mlist = p.get("media")
+    if isinstance(mlist, list):
+        return any(
+            isinstance(m, dict) and any(bool(str(m.get(mk) or "").strip()) for mk in ("src", "fav_file", "poster", "signed_src"))
+            for m in mlist
+        )
+    return False
+
+
 # ---------- 持久内容池（feed_items）----------
 def hard_block_reason(item: dict) -> str | None:
     title = str(item.get("title") or "")
@@ -510,8 +540,14 @@ def hard_block_reason(item: dict) -> str | None:
     if RUST_HARD_RE.search(title) or any(re.fullmatch(r"(?:(?:topic|lang):)?rust", t, re.I) for t in tag_list):
         return "rust"
     ms = item.get("muse_scores") or {}
-    if isinstance(ms, dict) and float(ms.get("slop_risk") or 0) >= 7:
-        return "slop_risk"
+    if isinstance(ms, dict):
+        sr = _safe_float(ms.get("slop_risk"))
+        if sr is not None and sr >= 7:
+            return "slop_risk"
+        gs = ms.get("grok_scores") if isinstance(ms.get("grok_scores"), dict) else {}
+        g_vals = [v for v in (_safe_float(ms.get("grok_slop_risk")), _safe_float(gs.get("slop_risk"))) if v is not None]
+        if g_vals and max(g_vals) >= 7:
+            return "grok_slop_risk"
     return None
 
 
@@ -526,9 +562,99 @@ def _default_feed_id(it: dict) -> str:
     return f"{src}:{hashlib.sha1(basis.encode()).hexdigest()[:12]}"
 
 
-def ingest_feed_items(c, items: list[dict], commit: bool = True) -> dict:
-    """幂等写入持久内容池 feed_items（自动硬规则拦截 + URL/event_cluster 去重）。"""
-    stats = {"inserted": 0, "updated": 0, "filtered": 0, "duplicates": 0, "reasons": {}}
+_KNOB_VAR_RE = re.compile(r"^--?[a-zA-Z0-9_-]+$")
+_DESIGN_TOP_KEYS = (
+    "demo_html", "code", "knobs", "video_src", "video_b64", "poster", "preview_img",
+    "thumb", "how", "fresh", "params", "ref", "media", "category", "presentation",
+    "default_view", "palette", "type_scale", "stage_bg", "demo_scale", "design_width",
+    "craft_meta", "fidelity", "enriched_by",
+)
+
+
+def _normalize_and_assess_design(it: dict, payload: dict, title: str, summary: str, tags: list[str]) -> tuple[dict, str | None, list[str]]:
+    """清洗设计载荷（剔除畸形 knobs、补全 8 大类）并评定 fidelity 等级。"""
+    p = dict(payload) if isinstance(payload, dict) else {}
+    for pk in _DESIGN_TOP_KEYS:
+        if pk not in p and it.get(pk) is not None:
+            p[pk] = it[pk]
+
+    issues: list[str] = []
+    raw_cat = p.get("category") or it.get("category")
+    p["category"] = design_synonyms.normalize_category(raw_cat, f"{title} {summary} {' '.join(tags)}")
+
+    # 仅保留带合法 --var 的 dict knob，过滤类似 ["淡化程度", "行间距"] 的脏数组
+    if "knobs" in p:
+        raw_knobs = p.get("knobs")
+        clean_knobs: list[dict] = []
+        had_bad = False
+        if isinstance(raw_knobs, list):
+            for k in raw_knobs:
+                if not isinstance(k, dict):
+                    had_bad = True
+                    continue
+                v = str(k.get("var") or k.get("name") or "").strip()
+                if not v or not _KNOB_VAR_RE.fullmatch(v):
+                    had_bad = True
+                    continue
+                if not v.startswith("--"):
+                    v = "--" + v.lstrip("-")
+                clean_knobs.append({**k, "var": v})
+        elif raw_knobs is not None:
+            had_bad = True
+        p["knobs"] = clean_knobs
+        if had_bad:
+            issues.append("invalid_knobs_removed")
+
+    has_media = _payload_has_media(p)
+    has_token_stage = (isinstance(p.get("palette"), list) and len(p["palette"]) > 0) or (
+        isinstance(p.get("type_scale"), list) and len(p["type_scale"]) > 0
+    )
+    demo = str(p.get("demo_html") or "").strip()
+    code_s = str(p.get("code") or "").strip()
+
+    if demo:
+        if not re.search(r"<style\b", demo, re.I):
+            issues.append("missing_style_block")
+        if len(demo) < 320:
+            issues.append("demo_too_short")
+        unbound = [
+            k["var"] for k in (p.get("knobs") or [])
+            if not re.search(rf"var\s*\(\s*{re.escape(k['var'])}(?=\s*[,)])", demo, re.I)
+        ]
+        if unbound:
+            issues.append("unbound_knob_vars:" + ",".join(unbound[:4]))
+        if code_s:
+            code_eff = "\n".join(
+                ln.strip() for ln in code_s.splitlines()
+                if ln.strip() and not ln.strip().startswith("//")
+            )
+            if code_eff and "\n" not in code_eff and "<" not in code_eff and "{" not in code_eff:
+                issues.append("pseudocode_snippet")
+        fidelity = "sketch" if issues else str(p.get("fidelity") or "verified")
+        if fidelity == "sketch" and has_media:
+            p["default_view"] = "media"
+    elif has_media:
+        fidelity = "reference_only"
+        p.setdefault("presentation", "media")
+    elif has_token_stage:
+        fidelity = "verified"
+    else:
+        fidelity = str(p.get("fidelity") or "") or None
+
+    if fidelity:
+        p["fidelity"] = fidelity
+    if issues:
+        p["fidelity_issues"] = issues
+    cm = p.get("craft_meta")
+    if isinstance(cm, dict) and cm.get("mode") == "muse_only" and has_media:
+        # 单模型降级且具备原站实拍时强制首屏呈现原站，防止未复核复刻劝退用户
+        p["default_view"] = "media"
+    return p, fidelity, issues
+
+
+def ingest_feed_items(c, items: list[dict], commit: bool = True, strict_design: bool = False) -> dict:
+    """幂等写入持久内容池 feed_items（自动硬规则拦截 + URL/event_cluster 去重 + 设计保真清洗）。"""
+    stats = {"inserted": 0, "updated": 0, "filtered": 0, "duplicates": 0, "reasons": {}, "warnings": []}
     t = now()
     cutoff = (datetime.datetime.now(datetime.timezone.utc) - datetime.timedelta(days=14)).strftime("%Y-%m-%dT%H:%M:%SZ")
 
@@ -594,15 +720,25 @@ def ingest_feed_items(c, items: list[dict], commit: bool = True) -> dict:
         payload = it.get("payload") or {}
         if not payload:
             # 从顶层兼容抽取设计/资讯附加载荷
-            for pk in ("demo_html", "code", "knobs", "video_src", "poster", "thumb", "how", "fresh", "params", "ref", "media", "metrics", "site", "also"):
+            for pk in (*_DESIGN_TOP_KEYS, "metrics", "site", "also"):
                 if pk in it and it[pk] is not None:
                     payload[pk] = it[pk]
 
-        base_score = float(it.get("base_score") if it.get("base_score") is not None else (it.get("score", {}).get("total") if isinstance(it.get("score"), dict) else 50.0))
+        raw_bs = it.get("base_score") if it.get("base_score") is not None else (it.get("score", {}).get("total") if isinstance(it.get("score"), dict) else 50.0)
+        bs_val = _safe_float(raw_bs)
+        base_score = bs_val if bs_val is not None else 50.0
         pub_at = _s(it.get("published_at"), 40)
         dt = _s(it.get("date"), 10) or (pub_at[:10] if pub_at and len(pub_at) >= 10 else datetime.datetime.now(SH).date().isoformat())
 
         summary_val = _s(it.get("summary") or it.get("summary_zh") or it.get("why"), 2000)
+        if channel == "design":
+            payload, dfid, dissues = _normalize_and_assess_design(it, payload, title, summary_val or "", tags)
+            if dissues:
+                stats["warnings"].append({"item_id": iid, "fidelity": dfid, "issues": dissues})
+            if strict_design and dfid == "sketch" and not _payload_has_media(payload):
+                stats["filtered"] += 1
+                stats["reasons"]["design_sketch_rejected"] = stats["reasons"].get("design_sketch_rejected", 0) + 1
+                continue
         c.execute(
             """INSERT INTO feed_items(
               item_id,channel,source,kind,focus,title,summary,url,url_norm,author,topic,
@@ -702,10 +838,11 @@ def get_item_states(c, item_ids: list[str] | None = None, date: str | None = Non
                 st["vote_reasons"] = [str(x).strip() for x in (meta.get("reasons") or []) if str(x).strip()]
         elif act == "unvote":
             has_vote_record.add(iid)
-            if meta.get("target") == "rate" or not st["vote"]:
+            t_all = meta.get("target") == "all"
+            if t_all or meta.get("target") == "rate" or not st["vote"]:
                 st["rating"] = None
                 st["rate_reasons"] = []
-            if meta.get("target") != "rate":
+            if t_all or meta.get("target") != "rate":
                 st["vote"] = None
                 st["vote_reasons"] = []
         elif act == "fav":
@@ -751,7 +888,7 @@ def preference_brief(c, days: int = 30) -> dict:
         )
     ]
     raw_rows = c.execute(
-        "SELECT id, item_id, source_type, action, value, title, author, meta, ts, coalesce(occurred_at,ts) AS occ "
+        "SELECT id, item_id, item_url, source_type, action, value, title, author, meta, ts, coalesce(occurred_at,ts) AS occ "
         "FROM signals WHERE coalesce(occurred_at,ts)>=? AND coalesce(json_extract(meta,'$.test'),0)=0 "
         "ORDER BY occ DESC, id DESC LIMIT 500",
         (since,),
@@ -760,10 +897,19 @@ def preference_brief(c, days: int = 30) -> dict:
     dislike_reasons: dict[str, int] = {}
     like_reasons: dict[str, int] = {}
     comments: list[dict] = []
+    poor_repro_items: list[dict] = []
     for r in reversed(collapsed):
         meta = r["meta"] if isinstance(r["meta"], dict) else json.loads(r["meta"] or "{}")
         if not meta.get("_vote_superseded"):
-            for rs in meta.get("reasons") or []:
+            rs_list = meta.get("reasons") or []
+            if r["source_type"] == "design" and r["action"] == "dislike" and "poor_repro" in rs_list and len(poor_repro_items) < 20:
+                poor_repro_items.append({
+                    "item_id": r["item_id"],
+                    "title": (r["title"] or "")[:100],
+                    "url": r["item_url"] or "",
+                    "date": str(r["occ"])[:10],
+                })
+            for rs in rs_list:
                 val = r["value"]
                 if (
                     r["action"] in ("dislike", "unfav")
@@ -793,6 +939,18 @@ def preference_brief(c, days: int = 30) -> dict:
     design_liked = [x for x in top_liked if x["key"].startswith("design_")][:10]
     design_avoided = [x for x in top_avoided if x["key"].startswith("design_")][:10]
 
+    cat_since = (datetime.datetime.now(datetime.timezone.utc) - datetime.timedelta(days=7)).strftime("%Y-%m-%dT%H:%M:%SZ")
+    cat_recent = {cat: 0 for cat in design_synonyms.CATEGORIES}
+    if c.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='feed_items'").fetchone():
+        for fr in c.execute(
+            "SELECT title, summary, tags, payload FROM feed_items WHERE channel='design' AND status='active' AND ingested_at>=?",
+            (cat_since,),
+        ).fetchall():
+            fp = json.loads(fr["payload"] or "{}")
+            ftags = json.loads(fr["tags"] or "[]")
+            cn = design_synonyms.normalize_category(fp.get("category"), f"{fr['title']} {fr['summary'] or ''} {' '.join(ftags)}")
+            cat_recent[cn] = cat_recent.get(cn, 0) + 1
+
     return {
         "generated_at": now(),
         "window_days": days,
@@ -803,17 +961,54 @@ def preference_brief(c, days: int = 30) -> dict:
         "like_reason_counts": dict(sorted(like_reasons.items(), key=lambda kv: -kv[1])),
         "recent_comments": comments,
         "design_profile": {"liked": design_liked, "avoided": design_avoided},
+        "design_quality_issues": {"poor_repro_count": len(poor_repro_items), "items": poor_repro_items},
+        "design_category_recent": cat_recent,
+        "collab_scorecard": design_collab.model_scorecard(c, days=days),
     }
 
 
 # ---------- 每周主题皮肤包（weekly_themes）----------
-def _hex_hue(hexs: str) -> tuple[float, float, float] | None:
-    m = re.fullmatch(r"#?([0-9a-fA-F]{6})", (hexs or "").strip())
-    if not m:
+def _parse_rgb(color: str) -> tuple[float, float, float] | None:
+    s = (color or "").strip()
+    m6 = re.fullmatch(r"#?([0-9a-fA-F]{6})", s)
+    if m6:
+        h = m6.group(1)
+        return tuple(int(h[i : i + 2], 16) / 255.0 for i in (0, 2, 4))
+    m3 = re.fullmatch(r"#?([0-9a-fA-F]{3})", s)
+    if m3:
+        h = m3.group(1)
+        return tuple(int(ch * 2, 16) / 255.0 for ch in h)
+    mrgb = re.fullmatch(
+        r"rgb\(\s*(\d{1,3}(?:\.\d+)?)\s*(?:,\s*|\s+)(\d{1,3}(?:\.\d+)?)\s*(?:,\s*|\s+)(\d{1,3}(?:\.\d+)?)\s*\)",
+        s,
+        re.I,
+    )
+    if mrgb:
+        vals = [float(mrgb.group(i)) for i in (1, 2, 3)]
+        if all(0.0 <= v <= 255.0 for v in vals):
+            return vals[0] / 255.0, vals[1] / 255.0, vals[2] / 255.0
+    return None
+
+
+def _wcag_contrast(color_a: str, color_b: str) -> float | None:
+    def _lum(c_str: str) -> float | None:
+        rgb = _parse_rgb(c_str)
+        if rgb is None:
+            return None
+        ch = [v / 12.92 if v <= 0.03928 else ((v + 0.055) / 1.055) ** 2.4 for v in rgb]
+        return 0.2126 * ch[0] + 0.7152 * ch[1] + 0.0722 * ch[2]
+    la, lb = _lum(color_a), _lum(color_b)
+    if la is None or lb is None:
         return None
-    h = m.group(1)
-    r, g, b = (int(h[i:i + 2], 16) / 255.0 for i in (0, 2, 4))
-    hh, l, s = colorsys.rgb_to_hls(r, g, b)
+    hi, lo = max(la, lb), min(la, lb)
+    return (hi + 0.05) / (lo + 0.05)
+
+
+def _hex_hue(hexs: str) -> tuple[float, float, float] | None:
+    rgb = _parse_rgb(hexs)
+    if rgb is None:
+        return None
+    hh, l, s = colorsys.rgb_to_hls(*rgb)
     return hh * 360.0, s, l
 
 
@@ -838,6 +1033,14 @@ def validate_weekly_theme(c, theme: dict, strict: bool = True) -> list[str]:
                 errs.append(f"vars key 非法（仅允许 --[a-z0-9-]+）：{ks}")
             if re.search(r"[;{}]|url\s*\(|</style", vs, re.I):
                 errs.append(f"vars value 含禁止字符或片段：{ks}")
+        if strict:
+            for bg_key in ("--bg", "--surface"):
+                if vars_obj.get(bg_key):
+                    ratio = _wcag_contrast(str(vars_obj[bg_key]), str(vars_obj["--fg"]))
+                    if ratio is None:
+                        errs.append(f"{bg_key} 或 --fg 颜色格式无法校验 WCAG 对比度（请使用 #rgb/#rrggbb 或 rgb()）")
+                    elif ratio < 4.5:
+                        errs.append(f"{bg_key} 与 --fg 对比度不足（{ratio:.2f}:1，需 ≥ 4.5:1）")
     css = str(theme.get("custom_css") or "")
     if re.search(r"/\*|\\|@|url\s*\(|</style|expression\s*\(|position", css, re.I):
         errs.append("custom_css 禁止注释 /*、反斜杠 \\、@ 规则、url(、</style、expression( 或 position")

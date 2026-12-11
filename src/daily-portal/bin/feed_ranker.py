@@ -11,14 +11,17 @@ from __future__ import annotations
 
 import datetime
 import json
+import math
 import os
 import sys
 from collections import deque
 
 try:
+    import design_synonyms
     import prefs
 except ImportError:
     sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+    import design_synonyms
     import prefs
 
 SH = datetime.timezone(datetime.timedelta(hours=8))
@@ -35,18 +38,50 @@ def _parse_iso(v: str | None) -> datetime.datetime | None:
         return None
 
 
+def _safe_float(val) -> float | None:
+    if val is None or isinstance(val, bool):
+        return None
+    try:
+        f = float(val)
+    except (ValueError, TypeError):
+        return None
+    return f if math.isfinite(f) else None
+
+
+def _single_composite(ms: dict) -> float | None:
+    if not isinstance(ms, dict) or not ms:
+        return None
+    if "composite" in ms:
+        comp = _safe_float(ms.get("composite"))
+        if comp is not None:
+            return round(max(0.0, min(100.0, comp)), 2)
+    ig = _safe_float(ms.get("info_gap"))
+    ac = _safe_float(ms.get("actionability"))
+    rl = _safe_float(ms.get("relevance"))
+    if ig is None and ac is None and rl is None:
+        return None
+    val = 0.38 * (5.0 if ig is None else ig) + 0.34 * (5.0 if ac is None else ac) + 0.28 * (5.0 if rl is None else rl)
+    return round(max(0.0, min(100.0, val * 10.0)), 2)
+
+
 def _muse_composite(ms: dict) -> float | None:
     if not isinstance(ms, dict) or not ms:
         return None
-    if "composite" in ms and ms["composite"] is not None:
-        return float(ms["composite"])
-    ig = ms.get("info_gap")
-    ac = ms.get("actionability")
-    rl = ms.get("relevance")
-    if ig is None and ac is None and rl is None:
+    m_val = _single_composite(ms)
+    g_raw = _safe_float(ms.get("grok_composite"))
+    g_val = round(max(0.0, min(100.0, g_raw)), 2) if g_raw is not None else _single_composite(ms.get("grok_scores") or {})
+    if m_val is not None and g_val is not None:
+        return round(0.5 * m_val + 0.5 * g_val, 2)
+    return m_val if m_val is not None else g_val
+
+
+def _design_category(r, tags: list[str], payload: dict) -> str | None:
+    if r["channel"] != "design":
         return None
-    val = 0.38 * float(ig or 5.0) + 0.34 * float(ac or 5.0) + 0.28 * float(rl or 5.0)
-    return round(max(0.0, min(100.0, val * 10.0)), 2)
+    return design_synonyms.normalize_category(
+        payload.get("category"),
+        f"{r['title']} {r['summary'] or ''} {' '.join(str(t) for t in tags)}",
+    )
 
 
 def _row_to_item(r, state: dict, kf_info: dict, final_score: float, explore: bool = False, seen_replay: bool = False) -> dict:
@@ -54,7 +89,8 @@ def _row_to_item(r, state: dict, kf_info: dict, final_score: float, explore: boo
     entities = json.loads(r["entities"] or "[]")
     ms = json.loads(r["muse_scores"] or "{}")
     payload = json.loads(r["payload"] or "{}")
-    return {
+    cat = _design_category(r, tags, payload)
+    item = {
         "item_id": r["item_id"],
         "channel": r["channel"],
         "source": r["source"],
@@ -83,12 +119,16 @@ def _row_to_item(r, state: dict, kf_info: dict, final_score: float, explore: boo
         "seen_replay": seen_replay,
         "state": state,
     }
+    if cat:
+        item["category"] = cat
+    return item
 
 
 def _score_row(r, c, fb, now_utc: datetime.datetime) -> tuple[float, dict, bool]:
     tags = json.loads(r["tags"] or "[]")
     entities = json.loads(r["entities"] or "[]")
     ms = json.loads(r["muse_scores"] or "{}")
+    payload = json.loads(r["payload"] or "{}")
     card = {
         "item_id": r["item_id"],
         "id": r["item_id"],
@@ -104,6 +144,7 @@ def _score_row(r, c, fb, now_utc: datetime.datetime) -> tuple[float, dict, bool]
         "summary": r["summary"] or "",
         "kind": r["kind"] or "",
         "focus": r["focus"] or "",
+        "category": _design_category(r, tags, payload) or "",
     }
     kf = prefs.item_factor(c, card, fb=fb)
     muse_s = _muse_composite(ms)
@@ -128,13 +169,17 @@ def _interleave_and_diversify(candidates: list[dict], channel: str, limit: int) 
     picked: list[dict] = []
     recent_authors: deque[str] = deque(maxlen=3)
     recent_clusters: deque[str] = deque(maxlen=4)
+    recent_categories: deque[str] = deque(maxlen=2)
 
-    def can_take(it: dict) -> bool:
+    def can_take(it: dict, check_cat: bool = True) -> bool:
         a = (it.get("author") or "").strip().lower()
         cl = (it.get("event_cluster") or "").strip().lower()
+        cat = (it.get("category") or "").strip().lower()
         if a and a in recent_authors:
             return False
         if cl and cl in recent_clusters:
+            return False
+        if check_cat and it.get("channel") == "design" and cat and cat in recent_categories:
             return False
         return True
 
@@ -143,10 +188,13 @@ def _interleave_and_diversify(candidates: list[dict], channel: str, limit: int) 
         pool.remove(it)
         a = (it.get("author") or "").strip().lower()
         cl = (it.get("event_cluster") or "").strip().lower()
+        cat = (it.get("category") or "").strip().lower()
         if a:
             recent_authors.append(a)
         if cl:
             recent_clusters.append(cl)
+        if it.get("channel") == "design" and cat:
+            recent_categories.append(cat)
 
     # 目标节奏（仅 channel == 'all'）：0,1=news/blog, 2=design, 3,4=news/blog, 5=design...
     explore_budget = max(1, round(limit * 0.15)) if limit >= 5 else 0
@@ -186,9 +234,21 @@ def _interleave_and_diversify(candidates: list[dict], channel: str, limit: int) 
                     accept(it)
                     chosen = it
                     break
+        if not chosen and want_channel:
+            for it in pool:
+                if it["channel"] == want_channel and can_take(it, check_cat=False):
+                    accept(it)
+                    chosen = it
+                    break
         if not chosen:
             for it in pool:
                 if can_take(it):
+                    accept(it)
+                    chosen = it
+                    break
+        if not chosen:
+            for it in pool:
+                if can_take(it, check_cat=False):
                     accept(it)
                     chosen = it
                     break
@@ -207,10 +267,24 @@ def rank_feed(
     limit: int = 8,
     exclude_ids: list[str] | set[str] | None = None,
     include_seen: bool = False,
+    category: str | None = None,
     asof: datetime.datetime | None = None,
 ) -> dict:
     """实时推荐流排序出口。"""
     ch = channel if channel in ("all", "news", "design", "blog") else "all"
+    cat_filter = None
+    if ch == "design" and category and str(category).strip().lower() not in ("", "all"):
+        raw_cat = str(category).strip().lower().replace("-", "_").replace(" ", "_")
+        cand_cat = design_synonyms.TYPE_TO_CATEGORY.get(raw_cat, raw_cat)
+        if cand_cat not in design_synonyms.CATEGORIES:
+            return {
+                "channel": ch,
+                "items": [],
+                "has_more": False,
+                "unseen_remaining": 0,
+                "generated_at": prefs.now(),
+            }
+        cat_filter = cand_cat
     limit = max(1, min(30, int(limit)))
     excl = set(exclude_ids or ())
     now_utc = asof or datetime.datetime.now(datetime.timezone.utc)
@@ -228,7 +302,8 @@ def rank_feed(
     if ch != "all":
         sql += " AND f.channel = ?"
         args.append(ch)
-    sql += " ORDER BY f.ingested_at DESC LIMIT 400"
+    scan_limit = 2000 if cat_filter else 400
+    sql += f" ORDER BY f.ingested_at DESC LIMIT {scan_limit}"
 
     rows = c.execute(sql, args).fetchall()
     if not rows:
@@ -256,6 +331,11 @@ def rank_feed(
             continue
         if st.get("rating") is not None and float(st["rating"]) <= 2:
             continue
+        if cat_filter:
+            r_tags = json.loads(r["tags"] or "[]")
+            r_pay = json.loads(r["payload"] or "{}")
+            if _design_category(r, r_tags, r_pay) != cat_filter:
+                continue
 
         is_seen = int(r["seen_count"] or 0) > 0
         if not is_seen:
@@ -289,7 +369,7 @@ def rank_feed(
         "channel": ch,
         "items": picked,
         "has_more": unseen_after_batch > 0 or (include_seen and seen_after_batch > 0),
-        "unseen_remaining": total_unseen_eligible,
+        "unseen_remaining": unseen_after_batch,
         "generated_at": prefs.now(),
     }
 

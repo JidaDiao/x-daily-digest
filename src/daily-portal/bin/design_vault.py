@@ -354,8 +354,86 @@ def resolve_element_id(c: sqlite3.Connection, raw_id: str) -> str | None:
     return a["element_id"] if a else None
 
 
-_ENRICH_RANK = {"rule": 0, "muse": 1, "manual": 2}
+_ENRICH_RANK = {"rule": 0, "muse": 1, "grok": 1, "dual": 2, "manual": 3}
+_VALID_ENRICH_BY = ("muse", "grok", "dual", "manual")
 _DEGENERATE_JS_ID_RE = re.compile(r"^design:[^:]+:item$")
+_HEX_COLOR_RE = re.compile(r"#(?:[0-9a-fA-F]{6}|[0-9a-fA-F]{3})(?![0-9a-fA-F])")
+_HEX6_FULL_RE = re.compile(r"^#[0-9a-fA-F]{6}$")
+_FEED_EXTRA_KEYS = (
+    "palette", "type_scale", "presentation", "default_view",
+    "fidelity", "fidelity_issues", "craft_meta", "stage_bg", "demo_scale", "design_width",
+)
+_KNOWN_PLATFORM_ALIASES = set(dsyn.PLATFORMS) | {
+    "app", "iphone", "ipad", "mobile", "android", "mac", "osx", "macos", "desktop", "cross-platform", "multi",
+}
+
+
+def _extract_color_swatches(palette=None, *texts: str | None, limit: int = 5) -> list[str]:
+    out: list[str] = []
+    seen: set[str] = set()
+    def _push(raw: str):
+        s = raw.strip()
+        if not s.startswith("#"):
+            return
+        if len(s) == 4:
+            s = "#" + "".join(ch * 2 for ch in s[1:])
+        if not _HEX6_FULL_RE.fullmatch(s):
+            return
+        low = s.lower()
+        if low not in seen:
+            seen.add(low)
+            out.append(low)
+    if isinstance(palette, list):
+        for entry in palette:
+            if isinstance(entry, dict) and entry.get("hex"):
+                _push(str(entry["hex"]))
+            elif isinstance(entry, str):
+                _push(entry)
+            if len(out) >= limit:
+                return out
+    for txt in texts:
+        if not txt:
+            continue
+        for m in _HEX_COLOR_RE.findall(str(txt)[:4000]):
+            _push(m)
+            if len(out) >= limit:
+                return out
+    return out
+
+
+def _feed_payload_extras(c: sqlite3.Connection, element_ids: list[str]) -> dict[str, dict]:
+    if not element_ids:
+        return {}
+    if not c.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='feed_items'").fetchone():
+        return {}
+    uniq_ids = list(dict.fromkeys(eid for eid in element_ids if eid))
+    alias_to_canon: dict[str, str] = {eid: eid for eid in uniq_ids}
+    for i in range(0, len(uniq_ids), 400):
+        chunk = uniq_ids[i : i + 400]
+        ph = ",".join("?" for _ in chunk)
+        for ar in c.execute(f"SELECT alias_id, element_id FROM design_element_aliases WHERE element_id IN ({ph})", chunk).fetchall():
+            alias_to_canon.setdefault(ar["alias_id"], ar["element_id"])
+    lookup_ids = list(alias_to_canon.keys())
+    direct_hits: set[str] = set()
+    out: dict[str, dict] = {}
+    for i in range(0, len(lookup_ids), 400):
+        chunk = lookup_ids[i : i + 400]
+        ph = ",".join("?" for _ in chunk)
+        for r in c.execute(f"SELECT item_id, payload FROM feed_items WHERE item_id IN ({ph})", chunk).fetchall():
+            p = _jload(r["payload"], {})
+            if not isinstance(p, dict):
+                continue
+            ext = {k: p[k] for k in _FEED_EXTRA_KEYS if p.get(k) is not None}
+            if not ext:
+                continue
+            iid = r["item_id"]
+            canon = alias_to_canon.get(iid, iid)
+            is_direct = iid == canon
+            if is_direct or canon not in direct_hits:
+                out[canon] = ext
+                if is_direct:
+                    direct_hits.add(canon)
+    return out
 
 
 def _weak_merge_aliases(date: str | None, title: str | None, raw_id: str) -> set[str]:
@@ -422,13 +500,21 @@ def _pick_str(old: str | None, new: str | None, prefer_new: bool) -> str | None:
 
 
 def _merge_media(old_list: list[dict], new_list: list[dict]) -> list[dict]:
+    combined = [*(old_list or []), *(new_list or [])]
+    video_posters = {
+        str(item.get("poster") or "").strip()
+        for item in combined
+        if isinstance(item, dict) and item.get("kind") == "video" and str(item.get("poster") or "").strip()
+    }
     out: list[dict] = []
     seen: set[str] = set()
-    for item in [*(old_list or []), *(new_list or [])]:
+    for item in combined:
         if not isinstance(item, dict):
             continue
         key = str(item.get("src") or item.get("fav_file") or item.get("poster") or ("inline" if item.get("inline") else "")).strip()
         if not key or key in seen:
+            continue
+        if item.get("kind") == "image" and key in video_posters:
             continue
         seen.add(key)
         out.append(item)
@@ -510,10 +596,16 @@ def upsert_element(c: sqlite3.Connection, doc: dict, aliases: list[str] | None =
     user_comment = _pick_str(ex["user_comment"] if ex else None, doc.get("user_comment"), True)
     avoid_reason = _pick_sem(ex["avoid_reason"] if ex else None, doc.get("avoid_reason"))
     fav_at = doc.get("fav_at") or (ex["fav_at"] if ex else None)
-    enriched_at = doc.get("enriched_at") or (ex["enriched_at"] if ex else _now())
+    enriched_at = (ex["enriched_at"] or _now()) if keep_enriched else (doc.get("enriched_at") or (ex["enriched_at"] if ex else _now()))
     enriched_by = ex["enriched_by"] if keep_enriched else (doc.get("enriched_by") or (ex["enriched_by"] if ex else None) or "rule")
-    decomposed_at = doc.get("decomposed_at") or (ex["decomposed_at"] if ex else None)
-    decomposed_by = doc.get("decomposed_by") or (ex["decomposed_by"] if ex else None)
+    old_db = ex["decomposed_by"] if ex else None
+    new_db = doc.get("decomposed_by")
+    if old_db and (not new_db or _ENRICH_RANK.get(str(new_db), 0) < _ENRICH_RANK.get(str(old_db), 0)):
+        decomposed_by = old_db
+        decomposed_at = ex["decomposed_at"] if ex else doc.get("decomposed_at")
+    else:
+        decomposed_by = new_db or old_db
+        decomposed_at = doc.get("decomposed_at") or (ex["decomposed_at"] if ex else None)
     origin = new_origin if prefer_new else old_origin
 
     has_code = 1 if any((s or "").strip() for s in (css, js, code, demo_html)) else 0
@@ -644,7 +736,7 @@ def _upsert_atoms_for_parent(
             "fav_at": parent_meta.get("fav_at"),
             "enriched_by": enriched_by,
         }
-        if enriched_by in ("muse", "manual"):
+        if enriched_by in _VALID_ENRICH_BY:
             doc["enriched_at"] = _now()
         created.append(upsert_element(c, doc, aliases=aliases, commit=False))
 
@@ -673,12 +765,12 @@ def upsert_entry_from_feed(c: sqlite3.Connection, item: dict, commit: bool = Fal
         media.append({"kind": "video", "src": payload["video_src"], "poster": payload.get("poster")})
     elif payload.get("video_b64"):
         media.append({"kind": "video", "src": payload["video_b64"], "poster": payload.get("poster"), "encoded": "b64"})
-    elif payload.get("poster"):
-        media.append({"kind": "image", "src": payload["poster"]})
-    elif payload.get("thumb") and not str(payload["thumb"]).startswith("data:"):
-        media.append({"kind": "image", "src": payload["thumb"]})
-    elif payload.get("media") and isinstance(payload["media"], list):
-        media = payload["media"]
+    for img_k in ("preview_img", "poster", "thumb"):
+        val = payload.get(img_k)
+        if val and not str(val).startswith("data:") and not any(m.get("poster") == val or m.get("src") == val for m in media):
+            media.append({"kind": "image", "src": val})
+    if isinstance(payload.get("media"), list) and payload["media"]:
+        media = _merge_media(media, payload["media"])
 
     block_key = iid.split(":", 2)[2] if iid.startswith("design:") and iid.count(":") >= 2 else None
     aliases = aliases_for_entry(date, title, block_key=block_key, item_id=iid)
@@ -718,8 +810,14 @@ def upsert_entry_from_feed(c: sqlite3.Connection, item: dict, commit: bool = Fal
         "knobs": payload.get("knobs") or [],
         "media": media,
     }
-    if any(doc[k] for k in ("patterns", "use_cases", "retrieval_queries", "adapt_notes")):
-        doc["enriched_by"] = "muse"
+    explicit_by = str(item.get("enriched_by") or payload.get("enriched_by") or "").strip().lower()
+    if explicit_by in _VALID_ENRICH_BY:
+        doc["enriched_by"] = explicit_by
+        doc["enriched_at"] = _now()
+    elif any(doc[k] for k in ("patterns", "use_cases", "retrieval_queries", "adapt_notes")):
+        cm = payload.get("craft_meta") if isinstance(payload.get("craft_meta"), dict) else {}
+        cm_mode = str(cm.get("mode") or "")
+        doc["enriched_by"] = "dual" if cm_mode.startswith("dual") else "muse"
         doc["enriched_at"] = _now()
     eid = upsert_element(c, doc, aliases=aliases, commit=False)
     touched = [eid]
@@ -732,11 +830,12 @@ def upsert_entry_from_feed(c: sqlite3.Connection, item: dict, commit: bool = Fal
     if isinstance(atoms, list) and atoms:
         prow = dict(
             c.execute(
-                "SELECT brand, url, date, platform, focus, aesthetic, status, explicit_fav, rating, fav_at "
+                "SELECT brand, url, date, platform, focus, aesthetic, status, explicit_fav, rating, fav_at, decomposed_by "
                 "FROM design_elements WHERE element_id=?",
                 (eid,),
             ).fetchone()
         )
+        child_by = doc.get("enriched_by") if doc.get("enriched_by") in _VALID_ENRICH_BY else "muse"
         created = _upsert_atoms_for_parent(
             c, eid,
             {
@@ -746,9 +845,10 @@ def upsert_entry_from_feed(c: sqlite3.Connection, item: dict, commit: bool = Fal
                 "status": prow["status"], "explicit_fav": prow["explicit_fav"],
                 "rating": prow["rating"], "fav_at": prow["fav_at"],
             },
-            atoms[:MAX_ATOMS_PER_ENTRY], source_origin="muse_atom", enriched_by="muse", enforce_limit=False,
+            atoms[:MAX_ATOMS_PER_ENTRY], source_origin="muse_atom", enriched_by=child_by, enforce_limit=False,
         )
-        c.execute("UPDATE design_elements SET decomposed_at=?, decomposed_by='muse' WHERE element_id=?", (_now(), eid))
+        if not prow.get("decomposed_by") or _ENRICH_RANK.get(child_by, 0) >= _ENRICH_RANK.get(str(prow.get("decomposed_by") or "rule"), 0):
+            c.execute("UPDATE design_elements SET decomposed_at=?, decomposed_by=? WHERE element_id=?", (_now(), child_by, eid))
         for cid in created:
             if cid not in touched:
                 touched.append(cid)
@@ -781,10 +881,11 @@ def sync_signal_state(c: sqlite3.Connection, item_id: str, commit: bool = False)
     implicit_fav = False
     vote: str | None = None
     rating: float | None = None
+    prev_rate_pol: str | None = None
     fav_at: str | None = None
-    reasons: list[str] = []
+    vote_reasons: list[str] = []
+    rate_reasons: list[str] = []
     comment: str | None = cur["user_comment"]
-    avoid_reasons: list[str] = []
 
     for r in rows:
         act = r["action"]
@@ -799,47 +900,60 @@ def sync_signal_state(c: sqlite3.Connection, item_id: str, commit: bool = False)
             fav_at = None
         elif act == "rate" and r["value"] is not None:
             rating = float(r["value"])
+            new_pol = "neg" if rating <= 2 else ("pos" if rating >= 4 else "neu")
+            if prev_rate_pol and prev_rate_pol != new_pol:
+                rate_reasons = []
+            prev_rate_pol = new_pol
             if rating >= 4:
                 implicit_fav = True
                 fav_at = fav_at or r["occ"]
-                if rs:
-                    reasons = rs
-            elif rating <= 2:
-                implicit_fav = False
-                if rs:
-                    avoid_reasons = rs
-                    reasons = rs
             else:
                 # 4★ 改评 3★ 且未显式收藏时，退出隐式收藏
                 implicit_fav = False
-                if rs:
-                    reasons = rs
+            if "reasons" in meta:
+                rate_reasons = rs
         elif act == "unvote":
-            if meta.get("target") == "rate" or not vote:
+            t_all = meta.get("target") == "all"
+            if t_all or meta.get("target") == "rate" or not vote:
                 rating = None
+                prev_rate_pol = None
                 implicit_fav = False
-            if meta.get("target") != "rate":
+                rate_reasons = []
+            if t_all or meta.get("target") != "rate":
                 vote = None
+                vote_reasons = []
         elif act == "like":
+            if vote and vote != "like":
+                vote_reasons = []
             vote = "like"
-            if rs:
-                reasons = rs
+            if "reasons" in meta:
+                vote_reasons = rs
         elif act == "dislike":
+            if vote and vote != "dislike":
+                vote_reasons = []
             vote = "dislike"
-            if rs:
-                avoid_reasons = rs
-                reasons = rs
+            if "reasons" in meta:
+                vote_reasons = rs
         elif act == "comment" and meta.get("note"):
             comment = str(meta["note"]).strip()
 
+    reasons = list(vote_reasons) if vote is not None else (list(rate_reasons) if rating is not None else list(vote_reasons))
+    only_poor_repro = bool(vote == "dislike" and vote_reasons and set(vote_reasons) == {"poor_repro"})
     if explicit_fav or implicit_fav:
         status = "favorite"
-    elif (rating is not None and rating <= 2) or vote == "dislike":
+    elif rating is not None and rating <= 2:
+        status = "avoid"
+    elif only_poor_repro:
+        status = "archived"
+    elif vote == "dislike":
         status = "avoid"
     else:
         status = "recommended"
 
-    if status == "avoid":
+    avoid_reasons = rate_reasons or (vote_reasons if vote == "dislike" else []) if (rating is not None and rating <= 2) else (vote_reasons if vote == "dislike" else [])
+    if status == "archived" and only_poor_repro:
+        avoid_reason = "poor_repro:复刻失真"
+    elif status == "avoid":
         avoid_reason = "、".join(avoid_reasons) if avoid_reasons else cur["avoid_reason"]
     elif cur["source_origin"] == "design_tokens":
         avoid_reason = cur["avoid_reason"]
@@ -866,14 +980,21 @@ def sync_signal_state(c: sqlite3.Connection, item_id: str, commit: bool = False)
         exp_int = 1 if explicit_fav else 0
         now_ts = _now()
         for ch in children:
-            if ch["status"] == "archived":
+            # 保留手工归档的原子件；仅因父级 poor_repro 连带归档的原子件允许随父级恢复
+            if ch["status"] == "archived" and ch["avoid_reason"] != "poor_repro:parent":
                 continue
             # design-tokens.json 中单独标为 avoid 的原子件不因同品牌高分被强行洗白
             if ch["source_origin"] == "design_tokens" and ch["status"] == "avoid" and status != "avoid":
                 continue
+            if status == "archived" and only_poor_repro:
+                ch_avoid = "poor_repro:parent"
+            elif ch["avoid_reason"] == "poor_repro:parent":
+                ch_avoid = None
+            else:
+                ch_avoid = ch["avoid_reason"]
             c.execute(
-                "UPDATE design_elements SET status=?, explicit_fav=?, rating=?, fav_at=?, updated_at=? WHERE element_id=?",
-                (status, exp_int, rating, fav_at, now_ts, ch["element_id"]),
+                "UPDATE design_elements SET status=?, explicit_fav=?, rating=?, avoid_reason=?, fav_at=?, updated_at=? WHERE element_id=?",
+                (status, exp_int, rating, ch_avoid, fav_at, now_ts, ch["element_id"]),
             )
             touched.append(ch["element_id"])
     if commit:
@@ -1402,7 +1523,8 @@ def _avoid_matches(
             low_terms = set(dsyn.tokenize_english(lex_text)) | set(dsyn.cjk_bigrams(lex_text))
             for mr in c.execute(
                 "SELECT id, text, key FROM memories WHERE polarity='avoid' AND status='active' AND invalid_at IS NULL "
-                "AND scope IN ('design','element','item') ORDER BY source='manual' DESC, id DESC LIMIT 30"
+                "AND (scope IN ('design','element') OR (scope='item' AND (coalesce(key,'') LIKE 'note:design:%' OR coalesce(key,'') LIKE 'design:%'))) "
+                "ORDER BY source='manual' DESC, id DESC LIMIT 30"
             ).fetchall():
                 mt = str(mr["text"] or "")
                 if any(t in mt.lower() for t in low_terms):
@@ -1465,7 +1587,9 @@ def catalog(c: sqlite3.Connection, platform: str | None = None, embed_cfg: dict 
             r["text"]
             for r in c.execute(
                 "SELECT text FROM memories WHERE source='manual' AND polarity='avoid' AND status='active' "
-                "AND invalid_at IS NULL AND scope IN ('design','element','item') ORDER BY id DESC LIMIT 10"
+                "AND invalid_at IS NULL "
+                "AND (scope IN ('design','element') OR (scope='item' AND (coalesce(key,'') LIKE 'note:design:%' OR coalesce(key,'') LIKE 'design:%'))) "
+                "ORDER BY id DESC LIMIT 10"
             )
         ]
 
@@ -1480,13 +1604,17 @@ def catalog(c: sqlite3.Connection, platform: str | None = None, embed_cfg: dict 
         emb_info["covered_elements"] = int(er["e"])
 
     by_gran = _group("granularity")
+    all_by_platform = {
+        str(r[0]): int(r[1])
+        for r in c.execute("SELECT coalesce(platform,'none'), count(*) FROM design_elements WHERE status='favorite' GROUP BY 1 ORDER BY 2 DESC")
+    }
     return {
         "platform_filter": plat,
         "counts_by_status": total_by_status,
         "favorites": {
             "total": sum(by_gran.values()),
             "by_granularity": by_gran,
-            "by_platform": _group("platform"),
+            "by_platform": all_by_platform,
             "by_category": _group("category"),
             "by_atom_role": {k: v for k, v in _group("atom_role").items() if k != "none"},
             "by_focus": _group("focus"),
@@ -1860,6 +1988,10 @@ def get_element(c: sqlite3.Connection, element_id: str, include_demo: bool = Fal
     }
     if include_demo:
         detail["demo_html"] = r["demo_html"]
+    extras = _feed_payload_extras(c, [eid]).get(eid) or {}
+    for ek, ev in extras.items():
+        detail[ek] = ev
+    detail["color_swatches"] = _extract_color_swatches(extras.get("palette"), r["css"], r["code"], " ".join(detail["params"]))
     if r["parent_id"]:
         pr = c.execute("SELECT * FROM design_elements WHERE element_id=?", (r["parent_id"],)).fetchone()
         if pr:
@@ -1874,6 +2006,167 @@ def get_element(c: sqlite3.Connection, element_id: str, include_demo: bool = Fal
         ph = ",".join("?" for _ in pair_ids)
         detail["pairs_with_details"] = [_summary_row(dict(x)) for x in c.execute(f"SELECT * FROM design_elements WHERE element_id IN ({ph})", pair_ids).fetchall()]
     return detail
+
+
+def list_vault_elements(
+    c: sqlite3.Connection,
+    status: str = "favorite",
+    granularity: str = "entry",
+    platform: str | None = None,
+    category: str | None = None,
+    atom_role: str | None = None,
+    surface_tone: str | None = None,
+    motion_level: str | None = None,
+    has_code: bool | None = None,
+    has_media: bool | None = None,
+    query: str = "",
+    sort: str = "recent",
+    limit: int = 24,
+    offset: int = 0,
+) -> dict:
+    """浏览器设计收藏馆专用真分页浏览查询（纯 SQL + FTS5 词法，不触发同步外部向量请求）。"""
+    ensure_schema(c, commit=False)
+    lim = max(1, min(60, int(limit)))
+    off = max(0, int(offset))
+    q = (query or "").strip()[:300]
+
+    st_raw = (status or "favorite").strip().lower()
+    if st_raw == "all":
+        statuses = ["favorite", "recommended", "avoid", "archived"]
+    else:
+        statuses = [s.strip() for s in st_raw.split(",") if s.strip() in dsyn.STATUS_VALUES] or ["favorite"]
+
+    conds = ["d.status IN (" + ",".join("?" for _ in statuses) + ")"]
+    args: list = list(statuses)
+    gran = (granularity or "entry").strip().lower()
+    if gran in ("entry", "atom"):
+        conds.append("d.granularity=?")
+        args.append(gran)
+    if platform and platform.strip().lower() != "all":
+        plat_raw = platform.strip().lower()
+        if plat_raw not in _KNOWN_PLATFORM_ALIASES:
+            return {"total": 0, "offset": off, "limit": lim, "has_more": False, "items": []}
+        conds.append("d.platform IN (?, 'cross')")
+        args.append(dsyn.normalize_platform(plat_raw))
+    if category and category.strip().lower() != "all":
+        cat_raw = category.strip().lower().replace("-", "_").replace(" ", "_")
+        cat_norm = dsyn.TYPE_TO_CATEGORY.get(cat_raw, cat_raw)
+        if cat_norm not in dsyn.CATEGORIES:
+            return {"total": 0, "offset": off, "limit": lim, "has_more": False, "items": []}
+        conds.append("d.category=?")
+        args.append(cat_norm)
+    if atom_role and atom_role.strip().lower() in dsyn.ATOM_ROLES:
+        conds.append("d.atom_role=?")
+        args.append(atom_role.strip().lower())
+    if surface_tone and surface_tone.strip().lower() not in ("all", "any"):
+        st_val = surface_tone.strip().lower()
+        if st_val in dsyn.SURFACE_TONES:
+            conds.append("d.surface_tone IN (?, 'any', 'dual')")
+            args.append(st_val)
+    if motion_level and motion_level.strip().lower() != "all":
+        ml_val = motion_level.strip().lower()
+        if ml_val in dsyn.MOTION_LEVELS:
+            conds.append("d.motion_level=?")
+            args.append(ml_val)
+    if has_code is not None:
+        conds.append("d.has_code=?")
+        args.append(1 if has_code else 0)
+    if has_media is not None:
+        conds.append("d.has_media=?")
+        args.append(1 if has_media else 0)
+
+    where_sql = " AND ".join(conds)
+    sort_low = (sort or "recent").strip().lower()
+    order_sql = {
+        "rating": "ORDER BY d.rating DESC NULLS LAST, d.explicit_fav DESC, coalesce(d.fav_at, d.date, d.updated_at) DESC, d.element_id ASC",
+        "usage": "ORDER BY d.usage_count DESC, d.rating DESC NULLS LAST, coalesce(d.fav_at, d.date, d.updated_at) DESC, d.element_id ASC",
+    }.get(sort_low, "ORDER BY coalesce(d.fav_at, d.date, d.updated_at) DESC, d.explicit_fav DESC, d.updated_at DESC, d.element_id ASC")
+
+    if q:
+        expr = _fts_match_expr(q)
+        total = 0
+        page_rows: list[dict] = []
+        if expr:
+            fts_from = f"FROM design_elements_fts JOIN design_elements d ON d.rowid = design_elements_fts.rowid WHERE {where_sql} AND design_elements_fts MATCH ?"
+            fts_args = (*args, expr)
+            total = int(c.execute(f"SELECT count(*) {fts_from}", fts_args).fetchone()[0])
+            if total > 0:
+                fts_order = (
+                    "ORDER BY bm25(design_elements_fts, 6.0, 5.0, 4.5, 3.5, 3.0, 2.0, 2.0, 1.2, 0.8) ASC, d.element_id ASC"
+                    if sort_low == "relevance"
+                    else order_sql
+                )
+                page_rows = [dict(r) for r in c.execute(f"SELECT d.* {fts_from} {fts_order} LIMIT ? OFFSET ?", (*fts_args, lim, off)).fetchall()]
+        if total == 0:
+            esc_q = q.lower().replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_")
+            like_pat = f"%{esc_q}%"
+            like_from = (
+                f"FROM design_elements d WHERE {where_sql} AND ("
+                "lower(coalesce(d.title,'')) LIKE ? ESCAPE '\\' OR "
+                "lower(coalesce(d.brand,'')) LIKE ? ESCAPE '\\' OR "
+                "lower(coalesce(d.summary,'')) LIKE ? ESCAPE '\\' OR "
+                "lower(coalesce(d.tags,'')) LIKE ? ESCAPE '\\')"
+            )
+            like_args = (*args, like_pat, like_pat, like_pat, like_pat)
+            total = int(c.execute(f"SELECT count(*) {like_from}", like_args).fetchone()[0])
+            page_rows = [dict(r) for r in c.execute(f"SELECT d.* {like_from} {order_sql} LIMIT ? OFFSET ?", (*like_args, lim, off)).fetchall()] if total > 0 else []
+    else:
+        total = int(c.execute(f"SELECT count(*) FROM design_elements d WHERE {where_sql}", args).fetchone()[0])
+        page_rows = [dict(r) for r in c.execute(f"SELECT d.* FROM design_elements d WHERE {where_sql} {order_sql} LIMIT ? OFFSET ?", (*args, lim, off)).fetchall()]
+
+    ptitles, pcounts = _parent_metadata(c, page_rows)
+    eids = [r["element_id"] for r in page_rows]
+    extras_map = _feed_payload_extras(c, eids)
+    need_pm = list({r["parent_id"] for r in page_rows if r.get("parent_id") and not _jload(r["media"], [])})
+    pmedia_map: dict[str, list[dict]] = {}
+    if need_pm:
+        ph = ",".join("?" for _ in need_pm)
+        for pr in c.execute(f"SELECT element_id, media FROM design_elements WHERE element_id IN ({ph})", need_pm).fetchall():
+            pmedia_map[pr["element_id"]] = _jload(pr["media"], [])
+
+    items: list[dict] = []
+    for r in page_rows:
+        eid = r["element_id"]
+        ext = extras_map.get(eid) or {}
+        row_out = _summary_row(
+            r,
+            sibling_count=pcounts.get(r["parent_id"] or eid, 0),
+            parent_title=ptitles.get(r["parent_id"]) if r.get("parent_id") else None,
+        )
+        media_list = _jload(r["media"], [])
+        parent_media = pmedia_map.get(r["parent_id"], []) if (not media_list and r.get("parent_id")) else []
+        demo_str = (r.get("demo_html") or "").strip()
+        row_out.update(
+            has_demo_html=bool(demo_str),
+            fav_at=r.get("fav_at"),
+            usage_count=int(r.get("usage_count") or 0),
+            user_comment=r.get("user_comment"),
+            tags=_jload(r.get("tags"), [])[:8],
+            params=_jload(r.get("params"), [])[:4],
+            media=media_list,
+            parent_media=parent_media,
+            enriched_by=r.get("enriched_by"),
+            color_swatches=_extract_color_swatches(ext.get("palette"), r.get("css"), r.get("code"), " ".join(_jload(r.get("params"), []))),
+        )
+        has_visual_thumb = bool(media_list or parent_media or ext.get("palette") or ext.get("type_scale"))
+        if (not has_visual_thumb) and 0 < len(demo_str) <= 20480:
+            row_out["demo_html"] = demo_str
+        if r.get("granularity") == "atom" or not demo_str:
+            if r.get("css"):
+                row_out["css"] = str(r["css"])[:1024]
+            if r.get("code"):
+                row_out["code"] = str(r["code"])[:1024]
+        for ek in _FEED_EXTRA_KEYS:
+            if ek in ext:
+                row_out[ek] = ext[ek]
+        items.append(row_out)
+    return {
+        "total": total,
+        "offset": off,
+        "limit": lim,
+        "has_more": (off + len(items)) < total,
+        "items": items,
+    }
 
 
 def list_unenriched(c: sqlite3.Connection, limit: int = 20, include_recommended: bool = False) -> list[dict]:
@@ -1924,7 +2217,7 @@ def apply_enrichment(c: sqlite3.Connection, updates: list[dict], default_by: str
     updated = 0
     atoms_written = 0
     touched: list[str] = []
-    by = default_by if default_by in ("muse", "manual") else "muse"
+    by = default_by if default_by in _VALID_ENRICH_BY else "muse"
 
     for i, u in enumerate(updates):
         if not isinstance(u, dict) or not u.get("element_id"):
@@ -1980,7 +2273,8 @@ def apply_enrichment(c: sqlite3.Connection, updates: list[dict], default_by: str
                 {"brand": cur["brand"], "url": cur["url"], "date": cur["date"], "platform": doc["platform"], "focus": doc["focus"], "aesthetic": doc["aesthetic"], "status": cur["status"], "explicit_fav": cur["explicit_fav"], "rating": cur["rating"], "fav_at": cur["fav_at"]},
                 atoms, source_origin="muse_atom", enriched_by=by, enforce_limit=True,
             )
-            c.execute("UPDATE design_elements SET decomposed_at=?, decomposed_by=? WHERE element_id=?", (_now(), by, eid))
+            if not cur.get("decomposed_by") or _ENRICH_RANK.get(by, 0) >= _ENRICH_RANK.get(str(cur.get("decomposed_by") or "rule"), 0):
+                c.execute("UPDATE design_elements SET decomposed_at=?, decomposed_by=? WHERE element_id=?", (_now(), by, eid))
             atoms_written += len(created)
             touched.extend(created)
     if commit:
