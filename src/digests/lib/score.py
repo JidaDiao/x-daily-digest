@@ -518,8 +518,81 @@ def mark_stale_by_age(items: list[dict], edition_date: str) -> None:
             it["stale"] = True
 
 
+def _positive_metric_num(v):
+    if isinstance(v, bool) or not isinstance(v, (int, float)):
+        return None
+    if isinstance(v, int):
+        return v if 0 < v <= 10**15 else None
+    if not math.isfinite(v) or v <= 0 or v > 1e15:
+        return None
+    return int(v) if v.is_integer() else round(v, 1)
+
+
+def _extract_news_payload(it: dict) -> dict:
+    """抽取并规整资讯/博客附加元数据，供 feed_items.payload 透传展示。"""
+    raw_p = it.get("payload")
+    payload = dict(raw_p) if isinstance(raw_p, dict) else {}
+    raw_m = payload.get("metrics")
+    src_m = raw_m if isinstance(raw_m, dict) else {}
+    metrics = {}
+    for mk in ("stars", "stars_today", "points", "comments", "likes", "reposts", "replies", "upvotes", "bookmarks", "views", "read_min", "word_count"):
+        val = _positive_metric_num(src_m.get(mk))
+        if val is None:
+            v = it.get(mk)
+            if mk == "reposts" and _positive_metric_num(v) is None:
+                rt = src_m.get("retweets")
+                v = rt if _positive_metric_num(rt) is not None else it.get("retweets")
+            val = _positive_metric_num(v)
+        if val is not None:
+            metrics[mk] = val
+    lang_raw = src_m.get("language") if isinstance(src_m.get("language"), str) else it.get("language")
+    if isinstance(lang_raw, str) and lang_raw.strip():
+        metrics["language"] = lang_raw.strip()[:40]
+    if metrics:
+        payload["metrics"] = metrics
+    else:
+        payload.pop("metrics", None)
+    for tk, lim in (("via", 60), ("site", 120), ("discuss", 500), ("quote", 600)):
+        val = payload.get(tk) if tk in payload else it.get(tk)
+        if isinstance(val, str) and val.strip():
+            payload[tk] = val.strip()[:lim]
+        else:
+            payload.pop(tk, None)
+    for lk in ("bullets", "media"):
+        val = payload.get(lk) if lk in payload else it.get(lk)
+        if isinstance(val, list) and val:
+            payload[lk] = val[:6]
+        else:
+            payload.pop(lk, None)
+    raw_also = payload.get("also") if "also" in payload else it.get("also")
+    if isinstance(raw_also, list):
+        cleaned_also = []
+        for a in raw_also:
+            if not isinstance(a, dict):
+                continue
+            entry = {}
+            for k in ("source", "title", "label"):
+                v = a.get(k)
+                if isinstance(v, str) and v.strip():
+                    entry[k] = v.strip()[:240]
+            u = a.get("url")
+            if isinstance(u, str) and u.strip() and len(u.strip()) <= 500 and u.strip().lower().startswith(("http://", "https://")):
+                entry["url"] = u.strip()
+            if entry.get("url") or entry.get("title") or entry.get("label"):
+                cleaned_also.append(entry)
+            if len(cleaned_also) >= 6:
+                break
+        if cleaned_also:
+            payload["also"] = cleaned_also
+        else:
+            payload.pop("also", None)
+    else:
+        payload.pop("also", None)
+    return payload
+
+
 def _serialize_row(it: dict, rank: int) -> dict:
-    return {
+    row = {
         "rank": rank,
         "id": it.get("id"),
         "title": it.get("title"),
@@ -541,6 +614,10 @@ def _serialize_row(it: dict, rank: int) -> dict:
         "published_at": it.get("published_at"),
         "also": it.get("also") or [],
     }
+    payload = _extract_news_payload(it)
+    if payload:
+        row["payload"] = payload
+    return row
 
 
 def pick(
@@ -701,7 +778,7 @@ def to_feed_payload(result: dict) -> list[dict]:
     for item in result.get("selected", []) + result.get("blog_pick", []):
         src = str(item.get("source") or "news").lower()
         ch = "blog" if src == "blog" else "news"
-        rows.append({
+        row = {
             "item_id": item.get("id"),
             "channel": ch,
             "source": src,
@@ -717,7 +794,11 @@ def to_feed_payload(result: dict) -> list[dict]:
             "muse_scores": item.get("muse_scores") or {},
             "published_at": item.get("published_at"),
             "date": dt,
-        })
+        }
+        payload = _extract_news_payload(item)
+        if payload:
+            row["payload"] = payload
+        rows.append(row)
     return rows
 
 

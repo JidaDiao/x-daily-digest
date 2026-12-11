@@ -26,18 +26,30 @@
   --border:rgba(24,23,21,.10);
   --accent:#b93822;
   --accent-soft:rgba(185,56,34,.10);
-  --radius:24px;
+  --radius:22px;
   --shadow:0 20px 56px -34px rgba(24,23,21,.22);
   --ease:cubic-bezier(.22,1,.36,1);
+  /* 由每周主题主色自动派生二级中性底与四层自然接触阴影（适配 atom:amie-natural-shadow） */
+  --surface-2:color-mix(in srgb,var(--fg) 5.5%,var(--bg));
+  --border-strong:color-mix(in srgb,var(--fg) 22%,transparent);
+  --card-shadow:0 0 0 1px color-mix(in srgb,var(--fg) 8%,transparent),0 1px 2px -.5px color-mix(in srgb,var(--fg) 6%,transparent),0 4px 10px -4px color-mix(in srgb,var(--fg) 8%,transparent);
+  --card-shadow-hover:0 0 0 1px color-mix(in srgb,var(--fg) 17%,transparent),0 2px 4px -1px color-mix(in srgb,var(--fg) 7%,transparent),0 10px 24px -16px color-mix(in srgb,var(--fg) 18%,transparent);
+  --card-shadow-active:0 0 0 1.5px var(--fg),0 2px 4px -1px color-mix(in srgb,var(--fg) 7%,transparent),0 14px 32px -18px color-mix(in srgb,var(--fg) 24%,transparent);
+  --snap-shadow-cur:0 0 0 1px color-mix(in srgb,var(--fg) 18%,transparent),0 18px 40px -24px color-mix(in srgb,var(--fg) 28%,transparent);
 }
 *{box-sizing:border-box;margin:0}
 ::selection{background:color-mix(in srgb,var(--accent) 22%,transparent);color:var(--fg)}
 :focus-visible{outline:2px solid var(--accent);outline-offset:2px}
-html,body{height:100%;overflow:hidden;-webkit-text-size-adjust:100%}
+button,input,select{font:inherit;color:inherit}
+.num{font-variant-numeric:tabular-nums}
+html{min-height:100%;-webkit-text-size-adjust:100%}
 body{
-  background:var(--bg);color:var(--fg);
+  min-height:100%;
+  background:var(--bg);color:var(--fg);caret-color:var(--accent);
   font:15px/1.55 -apple-system,BlinkMacSystemFont,"SF Pro Text","PingFang SC","Noto Sans SC",system-ui,sans-serif;
-  transition:background .35s var(--ease),color .35s var(--ease);
+  -webkit-font-smoothing:antialiased;
+  transition:background .3s var(--ease),color .3s var(--ease);
+  overflow-x:clip;
 }
 /* 背景极克制纹理（由每周主题 bg_pattern 控制） */
 .bg-tex{position:fixed;inset:0;pointer-events:none;z-index:0}
@@ -50,299 +62,633 @@ body[data-bg-pattern="subtle-dots"] .bg-tex{
   background:radial-gradient(var(--border) 1px,transparent 1px) 0 0/22px 22px;
 }
 body[data-bg-pattern="paper-grain"] .bg-tex{
-  background:radial-gradient(circle at 20% 10%,var(--accent-soft),transparent 45%);
+  background:radial-gradient(circle at 18% 8%,var(--accent-soft),transparent 44%);
   opacity:.7;
 }
 
-/* 顶部悬浮导航（永不改动的主骨架） */
-.topbar{
-  position:fixed;top:0;left:0;right:0;z-index:40;
-  padding:max(12px,calc(env(safe-area-inset-top) + 12px)) 14px 10px;
-  display:flex;align-items:center;justify-content:space-between;gap:8px;
-  pointer-events:none;
-  transition:background .35s var(--ease);
+/* 卡片材质变体（每周主题可安全切换） */
+body[data-card-style="swiss-clean"]{
+  --card-shadow:0 0 0 1px var(--border),0 1px 2px rgba(0,0,0,.04);
+  --card-shadow-hover:0 0 0 1px color-mix(in srgb,var(--fg) 22%,transparent),0 6px 18px -12px rgba(0,0,0,.16);
 }
-.topbar-in{
-  width:100%;max-width:560px;margin:0 auto;
-  display:flex;align-items:center;justify-content:space-between;gap:8px;
+body[data-card-style="studio-dark"]{
+  --surface-2:color-mix(in srgb,#ffffff 7%,var(--surface));
+  --card-shadow:0 0 0 1px rgba(255,255,255,.09),0 2px 6px -2px rgba(0,0,0,.48);
+  --card-shadow-hover:0 0 0 1px rgba(255,255,255,.19),0 10px 26px -14px rgba(0,0,0,.68);
+  --card-shadow-active:0 0 0 1.5px var(--fg),0 16px 36px -18px rgba(0,0,0,.82);
+  --snap-shadow-cur:0 0 0 1px rgba(255,255,255,.20),0 20px 44px -20px rgba(0,0,0,.86);
 }
-.cat-bar{
-  position:fixed;top:max(74px,calc(env(safe-area-inset-top) + 74px));left:0;right:0;z-index:35;
-  padding:4px 12px 6px;display:none;pointer-events:none;
+
+/* 详情切换微动效（适配 atom:amie-day-swap，高频操作收紧时长） */
+@keyframes m-blur{from{opacity:.44;filter:blur(3px);transform:translateY(4px) scale(.992)}to{opacity:1;filter:none;transform:none}}
+@keyframes m-crisp{from{opacity:.58;transform:translateY(6px)}to{opacity:1;transform:none}}
+@keyframes m-pop{from{opacity:.58;transform:scale(.986)}to{opacity:1;transform:none}}
+body[data-motion="blur-reveal"] .swap-in{animation:m-blur .22s var(--ease) both}
+body[data-motion="slide-crisp"] .swap-in{animation:m-crisp .18s var(--ease) both}
+body[data-motion="spring-pop"] .swap-in{animation:m-pop .22s var(--ease) both}
+
+/* 共用顶栏控件（中性胶囊 + 反色选中态） */
+.brand{display:none;align-items:center;gap:9px;min-width:0}
+.brand-mark{
+  width:28px;height:28px;border-radius:8px;flex:none;
+  background:var(--fg);color:var(--surface);
+  display:inline-flex;align-items:center;justify-content:center;
+  font-size:13px;font-weight:700;letter-spacing:-.03em;
 }
-.cat-bar.open{display:block}
-.cat-bar-in{
-  width:100%;max-width:560px;margin:0 auto;display:flex;align-items:center;gap:6px;
-  overflow-x:auto;scrollbar-width:none;pointer-events:auto;padding:2px;
-}
-.cat-bar-in::-webkit-scrollbar{display:none}
-.cat-chip{
-  flex:none;border:1px solid var(--border);
-  background:color-mix(in srgb,var(--surface) 88%,transparent);
-  -webkit-backdrop-filter:blur(12px);backdrop-filter:blur(12px);
-  color:var(--muted);font:500 12px/1 inherit;padding:7px 11px;min-height:32px;
-  border-radius:999px;cursor:pointer;white-space:nowrap;
-  transition:background .18s var(--ease),color .18s var(--ease),border-color .18s var(--ease);
-}
-.cat-chip[aria-pressed="true"]{background:var(--fg);color:var(--surface);border-color:var(--fg)}
-body.has-cat-bar .slide{
-  padding-top:max(116px,calc(env(safe-area-inset-top) + 114px));
-}
+.brand-text{min-width:0;display:flex;flex-direction:column}
+.brand-name{font-size:15px;font-weight:700;letter-spacing:-.02em;line-height:1.15}
+.brand-sub{font-size:11.5px;color:var(--muted);white-space:nowrap;overflow:hidden;text-overflow:ellipsis;line-height:1.25}
+
 .channels{
   pointer-events:auto;display:flex;align-items:center;gap:2px;padding:3px;
   border-radius:999px;border:1px solid var(--border);
-  background:color-mix(in srgb,var(--surface) 82%,transparent);
+  background:color-mix(in srgb,var(--surface) 88%,transparent);
   -webkit-backdrop-filter:blur(14px);backdrop-filter:blur(14px);
   overflow-x:auto;scrollbar-width:none;max-width:calc(100vw - 126px);
 }
 .channels::-webkit-scrollbar{display:none}
 .ch-btn{
   border:0;background:transparent;color:var(--muted);font:500 13px/1 inherit;
-  padding:10px 10px;border-radius:999px;cursor:pointer;white-space:nowrap;
-  min-height:44px;transition:background .25s var(--ease),color .25s var(--ease);
+  padding:9px 11px;border-radius:999px;cursor:pointer;white-space:nowrap;
+  min-height:40px;transition:background .2s var(--ease),color .2s var(--ease);
 }
+.ch-btn:hover{color:var(--fg)}
 .ch-btn[aria-selected="true"]{background:var(--fg);color:var(--surface)}
-.tools{pointer-events:auto;display:flex;align-items:center;gap:6px;flex:none}
+
+.tools{pointer-events:auto;display:flex;align-items:center;gap:7px;flex:none}
+.kbd-row{display:none;align-items:center;gap:8px;margin-right:6px;font-size:12px;color:var(--muted)}
+.kbd-pair{display:inline-flex;align-items:center;gap:3px;white-space:nowrap}
+kbd{
+  display:inline-flex;align-items:center;justify-content:center;
+  min-width:20px;height:20px;padding:0 5px;border-radius:5px;
+  font:500 11px/1 ui-monospace,SFMono-Regular,Menlo,monospace;
+  background:var(--surface);border:1px solid var(--border-strong);color:var(--fg);
+}
 .icon-btn{
-  width:44px;height:44px;min-width:44px;min-height:44px;border-radius:999px;border:1px solid var(--border);
-  background:color-mix(in srgb,var(--surface) 84%,transparent);color:var(--fg);
+  width:42px;height:42px;min-width:42px;min-height:42px;border-radius:999px;border:1px solid var(--border);
+  background:color-mix(in srgb,var(--surface) 88%,transparent);color:var(--fg);
   display:inline-flex;align-items:center;justify-content:center;cursor:pointer;
   -webkit-backdrop-filter:blur(14px);backdrop-filter:blur(14px);
-  transition:transform .2s var(--ease);
+  transition:transform .16s var(--ease),border-color .16s var(--ease),background .16s var(--ease);
 }
+.icon-btn:hover{border-color:var(--border-strong)}
 .icon-btn:active{transform:scale(.94)}
-.icon-btn svg{width:18px;height:18px;display:block}
+.icon-btn svg{width:17px;height:17px;display:block}
 
-/* 抖音式全屏竖滑容器 */
-.feed{
-  position:relative;z-index:1;height:100dvh;overflow-y:auto;overflow-x:hidden;
-  scroll-snap-type:y mandatory;scroll-behavior:smooth;scrollbar-width:none;
+.cat-bar{display:none}
+.cat-bar.open{display:block}
+.cat-bar-in{
+  display:flex;align-items:center;gap:6px;
+  overflow-x:auto;scrollbar-width:none;pointer-events:auto;padding:2px;
 }
-.feed::-webkit-scrollbar{display:none}
-.slide{
-  height:100%;min-height:100%;width:100%;
-  scroll-snap-align:start;scroll-snap-stop:always;
-  display:flex;align-items:center;justify-content:center;
-  padding:max(76px,calc(env(safe-area-inset-top) + 76px)) 12px max(14px,calc(env(safe-area-inset-bottom) + 12px));
+.cat-bar-in::-webkit-scrollbar{display:none}
+.cat-chip{
+  flex:none;border:1px solid var(--border);
+  background:color-mix(in srgb,var(--surface) 90%,transparent);
+  -webkit-backdrop-filter:blur(12px);backdrop-filter:blur(12px);
+  color:var(--muted);font:500 12px/1 inherit;padding:7px 11px;min-height:32px;
+  border-radius:999px;cursor:pointer;white-space:nowrap;
+  transition:background .16s var(--ease),color .16s var(--ease),border-color .16s var(--ease);
 }
-.card{
-  width:100%;max-width:540px;height:100%;max-height:820px;
-  background:var(--surface);border:1px solid var(--border);border-radius:var(--radius);
-  box-shadow:var(--shadow);display:flex;flex-direction:column;overflow:hidden;position:relative;
-}
-/* 卡片材质变体（每周主题可安全切换） */
-body[data-card-style="editorial-paper"] .card{border-width:1px}
-body[data-card-style="swiss-clean"] .card{box-shadow:0 8px 24px -18px rgba(0,0,0,.14)}
-body[data-card-style="studio-dark"] .card{border-color:rgba(255,255,255,.12)}
+.cat-chip:hover{color:var(--fg);border-color:var(--border-strong)}
+.cat-chip[aria-pressed="true"]{background:var(--fg);color:var(--surface);border-color:var(--fg)}
 
-/* 卡片动效变体 */
-body[data-motion="blur-reveal"] .slide.is-cur .card{animation:m-blur .48s var(--ease) both}
-body[data-motion="slide-crisp"] .slide.is-cur .card{animation:m-crisp .34s var(--ease) both}
-body[data-motion="spring-pop"] .slide.is-cur .card{animation:m-pop .44s var(--ease) both}
-@keyframes m-blur{from{opacity:.55;filter:blur(6px);transform:translateY(10px)}to{opacity:1;filter:none;transform:none}}
-@keyframes m-crisp{from{opacity:.65;transform:translateY(12px)}to{opacity:1;transform:none}}
-@keyframes m-pop{from{opacity:.65;transform:scale(.975)}to{opacity:1;transform:none}}
+/* 共用元信息、指标、引用、延伸链接与真实媒体 */
+.meta-line{
+  display:flex;align-items:center;justify-content:space-between;gap:8px;
+  font-size:12px;color:var(--muted);min-width:0;width:100%;
+}
+.meta-left{display:flex;align-items:center;gap:6px;min-width:0;flex-wrap:wrap}
+.src-tag{
+  font-size:11px;font-weight:700;letter-spacing:.02em;line-height:1;
+  padding:3.5px 7px;border-radius:6px;white-space:nowrap;
+  background:var(--surface-2);color:var(--fg);
+}
+.src-tag.is-design{background:var(--fg);color:var(--surface)}
+.src-tag.is-blog,.src-tag.is-accent{background:var(--accent-soft);color:var(--accent)}
+.src-tag.is-good{background:color-mix(in srgb,var(--fg) 9%,transparent);color:var(--fg);font-variant-numeric:tabular-nums}
+.src-tag.is-muted{background:transparent;border:1px solid var(--border);color:var(--muted);font-weight:500}
+.meta-author{font-weight:550;color:var(--fg);white-space:nowrap;overflow:hidden;text-overflow:ellipsis;max-width:190px}
+.meta-sep{opacity:.38}
+.meta-topic{color:var(--muted);white-space:nowrap;overflow:hidden;text-overflow:ellipsis;max-width:180px}
+.meta-time{font-size:11.5px;color:var(--muted);white-space:nowrap;flex:none;font-variant-numeric:tabular-nums}
 
-.card-head{
-  padding:14px 16px 10px;display:flex;align-items:center;justify-content:space-between;gap:8px;
-  border-bottom:1px solid var(--border);flex:none;
+.why-note{
+  font-size:13px;line-height:1.52;color:var(--fg);
+  padding:8px 11px;border-radius:10px;
+  background:var(--accent-soft);flex:none;
 }
-.badges{display:flex;align-items:center;gap:6px;flex-wrap:wrap;min-width:0}
-.badge{
-  font-size:11.5px;font-weight:600;padding:3px 9px;border-radius:999px;
-  background:var(--accent-soft);color:var(--accent);white-space:nowrap;
-}
-.badge.muted{background:color-mix(in srgb,var(--fg) 7%,transparent);color:var(--muted)}
-.badge.kind{background:var(--fg);color:var(--surface)}
-.meta-time{font-size:12px;color:var(--muted);white-space:nowrap;flex:none}
+.why-note strong{color:var(--accent);font-weight:650}
 
-.card-body{
-  flex:1 1 auto;min-height:0;overflow-y:auto;padding:12px 16px 10px;
-  display:flex;flex-direction:column;gap:9px;-webkit-overflow-scrolling:touch;
+.detail-section{
+  padding-top:12px;border-top:1px solid var(--border);
+  display:flex;flex-direction:column;gap:8px;flex:none;
 }
-.card-title{
-  font-size:clamp(18px,4.8vw,23px);font-weight:700;letter-spacing:-.025em;line-height:1.25;
+.detail-label{font-size:11.5px;font-weight:600;color:var(--muted)}
+.quote-box{
+  padding:10px 12px;border-radius:10px;
+  background:var(--surface-2);
+  font-size:13px;line-height:1.6;
+  color:color-mix(in srgb,var(--fg) 88%,transparent);
   word-break:break-word;flex:none;
 }
-.card-summary{font-size:14.5px;line-height:1.58;color:color-mix(in srgb,var(--fg) 88%,transparent)}
-.card-body.is-design .card-summary{
-  font-size:14px;line-height:1.52;display:-webkit-box;-webkit-line-clamp:2;-webkit-box-orient:vertical;
+.quote-box ul{padding-left:17px;display:grid;gap:4px}
+
+.score-grid{
+  display:grid;grid-template-columns:repeat(auto-fit,minmax(84px,1fr));gap:10px;
+  font-variant-numeric:tabular-nums;
+}
+.score-cell{display:flex;flex-direction:column;gap:4px}
+.score-cell-top{display:flex;justify-content:space-between;font-size:11.5px;color:var(--muted)}
+.score-cell-top strong{color:var(--fg);font-weight:650}
+.score-track{height:4px;border-radius:999px;background:var(--surface-2);overflow:hidden}
+.score-fill{height:100%;border-radius:999px;background:var(--fg)}
+.score-fill.hi{background:var(--accent)}
+
+.metrics-line{
+  display:inline-flex;align-items:center;gap:9px;flex-wrap:wrap;
+  font-size:11.8px;color:var(--muted);font-variant-numeric:tabular-nums;
+}
+.metric-chip{display:inline-flex;align-items:center;gap:3.5px;white-space:nowrap}
+.metric-chip svg{width:13px;height:13px;opacity:.75;flex:none}
+
+.card-tags{display:flex;flex-wrap:wrap;gap:5px;flex:none}
+.tag{
+  font-size:11.5px;line-height:1.25;padding:2px 8px;border-radius:999px;
+  border:1px solid var(--border);color:var(--muted);
+}
+
+.also-block{
+  font-size:12px;line-height:1.5;color:var(--muted);
+  padding-top:9px;border-top:1px solid var(--border);
+  display:flex;align-items:baseline;gap:7px;flex-wrap:wrap;flex:none;
+}
+.also-block a{
+  color:var(--fg);text-decoration:underline;text-decoration-color:var(--border-strong);
+  text-underline-offset:3px;
+}
+.also-block a:hover{color:var(--accent);text-decoration-color:var(--accent)}
+
+.news-media{
+  display:grid;gap:8px;flex:none;
+  grid-template-columns:1fr;
+}
+.news-media.is-multi{grid-template-columns:repeat(2,minmax(0,1fr))}
+.news-media-item{
+  border-radius:12px;overflow:hidden;border:1px solid var(--border);
+  background:var(--surface-2);padding:0;cursor:zoom-in;display:block;width:100%;
+}
+.news-media-item img,.news-media-video{
+  display:block;width:100%;max-height:300px;object-fit:cover;background:var(--surface-2);
+}
+.news-media.is-multi .news-media-item img{height:156px;max-height:156px}
+.news-media-video{border-radius:12px;border:1px solid var(--border);cursor:default}
+
+.src-link{
+  display:inline-flex;align-items:center;gap:4px;
+  font-size:12.8px;font-weight:600;color:var(--accent);text-decoration:none;
+  white-space:nowrap;flex:none;
+}
+.src-link:hover{text-decoration:underline;text-underline-offset:3px}
+.src-link svg{width:13px;height:13px;display:block}
+
+/* 设计灵感专属舞台（由 design-stage.js 调度） */
+.design-stage{
+  flex:0 0 clamp(210px,36dvh,340px);position:relative;border-radius:14px;
+  border:1px solid var(--border);overflow:hidden;
+  background:var(--surface-2);
+  display:flex;align-items:center;justify-content:center;
+}
+.inspector .design-stage{flex:0 0 clamp(260px,42dvh,420px)}
+.card-summary{
+  font-size:14.8px;line-height:1.64;
+  color:color-mix(in srgb,var(--fg) 88%,transparent);
+  word-break:break-word;
+}
+.is-design-body .card-summary{
+  font-size:14px;line-height:1.54;display:-webkit-box;-webkit-line-clamp:2;-webkit-box-orient:vertical;
   overflow:hidden;cursor:pointer;
 }
-.card-body.is-design .card-summary.expanded{-webkit-line-clamp:unset;display:block}
-.card-why-pill{
-  font-size:13px;line-height:1.5;padding:9px 12px;border-radius:12px;
-  background:var(--accent-soft);color:var(--fg);border:1px solid color-mix(in srgb,var(--accent) 22%,transparent);
-}
+.is-design-body .card-summary.expanded{-webkit-line-clamp:unset;display:block}
 .card-why-fold{
-  font-size:12.5px;line-height:1.48;border-radius:12px;
-  border:1px solid var(--border);background:color-mix(in srgb,var(--fg) 3%,transparent);
-  padding:6px 11px;flex:none;
+  font-size:12.5px;line-height:1.5;border-radius:10px;
+  background:var(--surface-2);padding:7px 11px;flex:none;
 }
 .card-why-fold summary{
   list-style:none;cursor:pointer;display:flex;align-items:center;justify-content:space-between;gap:8px;
-  color:var(--muted);min-height:26px;font-weight:500;
+  color:var(--muted);min-height:24px;font-weight:500;
 }
 .card-why-fold summary::-webkit-details-marker{display:none}
 .card-why-fold summary span{white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
 .card-why-fold[open] summary svg{transform:rotate(180deg)}
 .card-why-fold .why-detail{padding:6px 0 2px;color:var(--fg);display:grid;gap:4px}
-.card-tags{display:flex;flex-wrap:wrap;gap:5px;flex:none}
-.tag{
-  font-size:11.5px;padding:2px 8px;border-radius:999px;
-  border:1px solid var(--border);color:var(--muted);
-}
-.src-link{
-  display:inline-flex;align-items:center;gap:4px;
-  font-size:13px;font-weight:600;color:var(--accent);text-decoration:none;
-  min-height:36px;align-self:flex-start;flex:none;padding-bottom:2px;
-}
-.card-body.is-text{padding:22px 20px 18px;gap:14px}
-.card-body.is-text .card-title{font-size:clamp(20px,5.2vw,25px)}
-.card-body.is-text .card-summary{font-size:15.5px;line-height:1.68}
-.card-body.is-text > :first-child{margin-top:auto}
-.card-body.is-text .src-link{margin-top:6px;min-height:44px}
-.card-body.is-text > :last-child{margin-bottom:auto}
-
-/* 设计灵感专属舞台（由 design-stage.js 统一调度：原站实拍 / 复刻 / 色板 / 字阶） */
-.design-stage{
-  flex:0 0 clamp(220px,40dvh,370px);position:relative;border-radius:16px;
-  border:1px solid var(--border);overflow:hidden;
-  background:color-mix(in srgb,var(--fg) 4%,var(--surface));
-  display:flex;align-items:center;justify-content:center;
-}
 .design-tools{display:flex;gap:7px;flex-wrap:wrap;align-items:center;flex:none}
 .design-tools .src-link{margin-left:auto}
 .mini-btn{
   border:1px solid var(--border);background:transparent;color:var(--fg);
-  border-radius:999px;padding:6px 11px;font:500 12.5px/1 inherit;min-height:34px;cursor:pointer;
+  border-radius:999px;padding:6px 11px;font:500 12.5px/1 inherit;min-height:32px;cursor:pointer;
   display:inline-flex;align-items:center;gap:5px;
+  transition:border-color .15s var(--ease),background .15s var(--ease);
 }
+.mini-btn:hover{border-color:var(--border-strong);background:var(--surface-2)}
 .mini-btn.pri{background:var(--fg);color:var(--surface);border-color:transparent}
-.badge.craft-warn{background:var(--accent-soft);color:var(--accent)}
-.badge.craft-good{background:color-mix(in srgb,var(--fg) 8%,transparent);color:var(--fg);font-variant-numeric:tabular-nums}
+.mini-btn.pri:hover{opacity:.9;background:var(--fg)}
 .knobs-panel{
-  padding:9px 11px;border-radius:12px;border:1px solid var(--border);flex:none;
-  background:color-mix(in srgb,var(--fg) 3%,transparent);
+  padding:10px 12px;border-radius:10px;flex:none;
+  background:var(--surface-2);
   display:grid;grid-template-columns:repeat(auto-fit,minmax(126px,1fr));gap:8px 10px;font-size:12px;
 }
 .knobs-panel label{display:flex;flex-direction:column;gap:4px;color:var(--muted)}
 .knobs-panel strong{color:var(--fg);font-size:11.5px;display:flex;justify-content:space-between;font-variant-numeric:tabular-nums}
+.knobs-panel input[type="range"]{accent-color:var(--accent)}
+
+/* 反馈按钮 */
+.act-group{display:flex;align-items:center;gap:6px}
+.act-btn{
+  all:unset;box-sizing:border-box;cursor:pointer;
+  height:40px;padding:0 11px;border-radius:999px;
+  border:1px solid var(--border-strong);color:var(--fg);
+  display:inline-flex;align-items:center;justify-content:center;gap:5px;
+  font-size:12.5px;font-weight:500;white-space:nowrap;
+  touch-action:manipulation;-webkit-tap-highlight-color:transparent;
+  transition:transform .14s var(--ease),background .16s var(--ease),border-color .16s var(--ease),color .16s var(--ease);
+}
+.act-btn.icon-only{width:42px;height:42px;min-width:42px;min-height:42px;padding:0}
+.act-btn:focus-visible{outline:2px solid var(--accent);outline-offset:2px}
+.act-btn:hover{background:var(--surface-2)}
+.act-btn:active{transform:scale(.93)}
+.act-btn svg{width:17px;height:17px;display:block;pointer-events:none;flex:none}
+.act-btn[aria-pressed="true"]{background:var(--fg);border-color:var(--fg);color:var(--surface)}
+.act-btn[data-act="dislike"][aria-pressed="true"]{background:var(--accent);border-color:var(--accent);color:#fff}
+.act-btn[data-act="fav"][aria-pressed="true"]{background:#b45309;border-color:#b45309;color:#fff}
+.act-btn:disabled{opacity:.35;pointer-events:none}
+
+/* ================= 手机端（< 680px）：露边居中竖滑吸附卡片流 ================= */
+.topbar{
+  position:fixed;top:0;left:0;right:0;z-index:40;
+  padding:max(10px,calc(env(safe-area-inset-top) + 10px)) 12px 8px;
+  pointer-events:none;
+}
+.topbar-in{
+  width:100%;max-width:520px;margin:0 auto;
+  display:flex;align-items:center;justify-content:space-between;gap:8px;
+}
+.cat-bar{
+  position:fixed;top:max(64px,calc(env(safe-area-inset-top) + 64px));left:0;right:0;z-index:35;
+  padding:2px 12px 6px;pointer-events:none;
+}
+.cat-bar-in{width:100%;max-width:520px;margin:0 auto}
+
+.feed{
+  position:relative;z-index:1;
+}
+.slide-count{font-size:11.5px;color:var(--muted);white-space:nowrap;flex:none;font-variant-numeric:tabular-nums}
+.card-head{
+  padding:12px 15px 10px;display:flex;align-items:center;justify-content:space-between;gap:8px;
+  border-bottom:1px solid var(--border);flex:none;
+}
+.card-body{
+  flex:1 1 auto;min-height:0;overflow-y:auto;overscroll-behavior:auto;
+  padding:15px 16px 14px;display:flex;flex-direction:column;gap:10px;
+  -webkit-overflow-scrolling:touch;
+}
+.card-title{
+  font-size:20px;font-weight:720;letter-spacing:-.025em;line-height:1.28;
+  text-wrap:balance;word-break:break-word;flex:none;
+}
+.card-foot{
+  padding:10px 14px;border-top:1px solid var(--border);flex:none;
+  display:flex;align-items:center;justify-content:space-between;gap:8px;
+}
+.foot-hint{font-size:12px;color:var(--muted);white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+
+@media (max-width:679px){
+  html,body{height:100%;overflow:hidden}
+  .topbar{
+    background:linear-gradient(to bottom,var(--bg) 58%,color-mix(in srgb,var(--bg) 82%,transparent) 80%,transparent);
+    padding-bottom:18px;
+  }
+  body.has-cat-bar .topbar{background:var(--bg);padding-bottom:6px}
+  body.has-cat-bar .cat-bar{
+    background:linear-gradient(to bottom,var(--bg) 58%,transparent);
+    padding-bottom:14px;
+  }
+  .feed{
+    height:100dvh;overflow-y:auto;overflow-x:hidden;
+    /* 不在 snap 容器常驻 scroll-behavior:smooth，避免与 Safari 原生惯性吸附打架回弹 */
+    scroll-snap-type:y mandatory;
+    scroll-padding-top:max(66px,calc(env(safe-area-inset-top) + 60px));
+    scroll-padding-bottom:max(18px,calc(env(safe-area-inset-bottom) + 12px));
+    -webkit-overflow-scrolling:touch;scrollbar-width:none;
+    display:flex;flex-direction:column;gap:clamp(22px,4.5dvh,42px);
+    padding:max(120px,calc(50dvh - 115px)) 12px max(140px,calc(50dvh - 115px));
+  }
+  .feed::-webkit-scrollbar{display:none}
+  body.has-cat-bar .feed{
+    scroll-padding-top:max(106px,calc(env(safe-area-inset-top) + 98px));
+    padding-top:max(140px,calc(50dvh - 95px));
+  }
+  .slide{
+    flex:none;width:100%;max-width:520px;margin:0 auto;
+    scroll-snap-align:center;scroll-snap-stop:always;
+    display:flex;
+  }
+  .card{
+    width:100%;
+    max-height:calc(100dvh - 138px - env(safe-area-inset-top) - env(safe-area-inset-bottom));
+    background:var(--surface);border-radius:var(--radius);
+    box-shadow:var(--card-shadow);
+    display:flex;flex-direction:column;overflow:hidden;position:relative;
+    transform:scale(.955);opacity:.54;
+    transition:transform .24s var(--ease),opacity .24s var(--ease),box-shadow .24s var(--ease);
+    will-change:transform,opacity;
+  }
+  body.has-cat-bar .card{
+    max-height:calc(100dvh - 176px - env(safe-area-inset-top) - env(safe-area-inset-bottom));
+  }
+  .slide.is-cur .card{
+    transform:scale(1);opacity:1;box-shadow:var(--snap-shadow-cur);
+  }
+  .slide.is-dismissed .card{opacity:.36}
+  .card-foot .act-btn.icon-only{width:44px;height:44px;min-width:44px;min-height:44px}
+  .card-foot .act-btn svg{width:19px;height:19px}
+  .empty-card{min-height:260px}
+}
+
+/* ================= 桌面 / 半屏 / iPad（>= 680px）：双栏收件箱 ================= */
+@media (min-width:680px){
+  body{font-size:14px}
+  .topbar{
+    position:relative;z-index:20;pointer-events:auto;
+    max-width:1360px;margin:0 auto;
+    padding:16px clamp(14px,2.4vw,28px) 13px;
+  }
+  .topbar-in{
+    max-width:none;padding-bottom:13px;
+    border-bottom:1px solid var(--border);
+  }
+  .brand{display:flex}
+  .channels{
+    max-width:none;background:var(--surface);
+    -webkit-backdrop-filter:none;backdrop-filter:none;
+  }
+  .ch-btn{padding:7px 13px;min-height:32px}
+  .icon-btn{
+    width:36px;height:36px;min-width:36px;min-height:36px;
+    background:var(--surface);-webkit-backdrop-filter:none;backdrop-filter:none;
+  }
+  .cat-bar{
+    position:relative;top:auto;left:auto;right:auto;z-index:15;pointer-events:auto;
+    max-width:1360px;margin:0 auto;
+    padding:0 clamp(14px,2.4vw,28px) 12px;
+  }
+  .cat-bar-in{max-width:none}
+  .feed{
+    max-width:1360px;margin:0 auto;
+    padding:2px clamp(14px,2.4vw,28px) 32px;
+  }
+  .split-layout{
+    display:grid;
+    grid-template-columns:minmax(224px,39%) minmax(0,1fr);
+    gap:10px;align-items:start;
+  }
+  .split-list{display:flex;flex-direction:column;gap:8px;min-width:0}
+  .row-card{
+    background:var(--surface);border-radius:12px;padding:10px 11px;
+    box-shadow:var(--card-shadow);cursor:pointer;
+    display:flex;flex-direction:column;gap:5px;text-align:left;min-width:0;
+    transition:box-shadow .16s var(--ease),opacity .2s var(--ease);
+  }
+  .row-card:hover{box-shadow:var(--card-shadow-hover)}
+  .row-card.is-selected{box-shadow:var(--card-shadow-active)}
+  .row-card.is-dismissed{opacity:.42}
+  .row-card-title{
+    font-size:14px;font-weight:650;letter-spacing:-.015em;line-height:1.32;
+    text-wrap:balance;word-break:break-word;color:var(--fg);
+  }
+  .row-card-sum{
+    font-size:12.5px;line-height:1.5;color:var(--muted);
+    display:-webkit-box;-webkit-line-clamp:2;-webkit-box-orient:vertical;overflow:hidden;
+  }
+  .row-card-foot{
+    display:flex;align-items:center;justify-content:space-between;gap:8px;
+    padding-top:2px;font-size:11.5px;color:var(--muted);min-width:0;
+  }
+  .row-foot-left{
+    display:flex;align-items:center;gap:9px;min-width:0;overflow:hidden;
+    white-space:nowrap;text-overflow:ellipsis;
+  }
+  .row-cue{
+    display:inline-flex;align-items:center;gap:4px;
+    font-size:11.5px;font-weight:550;color:var(--accent);flex:none;
+  }
+  .row-cue svg{width:13px;height:13px;display:block}
+  .row-quick-acts{
+    display:inline-flex;align-items:center;gap:2px;flex:none;
+    opacity:0;transition:opacity .14s var(--ease);
+  }
+  .row-card:hover .row-quick-acts,
+  .row-card.is-selected .row-quick-acts,
+  .row-card:focus-within .row-quick-acts{opacity:1}
+  .row-quick-acts .act-btn.icon-only{
+    width:26px;height:26px;min-width:26px;min-height:26px;border-color:transparent;color:var(--muted);
+  }
+  .row-quick-acts .act-btn.icon-only:hover{color:var(--fg)}
+  .row-quick-acts .act-btn.icon-only[aria-pressed="true"]{color:var(--surface)}
+  .row-quick-acts .act-btn.icon-only[data-act="dislike"][aria-pressed="true"],
+  .row-quick-acts .act-btn.icon-only[data-act="fav"][aria-pressed="true"]{color:#fff}
+  .row-quick-acts .act-btn svg{width:13px;height:13px}
+
+  .inspector{
+    position:-webkit-sticky;position:sticky;top:16px;
+    max-height:calc(100dvh - 32px);
+    background:var(--surface);border-radius:16px;
+    box-shadow:var(--card-shadow);
+    display:flex;flex-direction:column;overflow:hidden;min-width:0;
+  }
+  .inspector-head{
+    padding:12px 16px 10px;border-bottom:1px solid var(--border);
+    display:flex;align-items:center;justify-content:space-between;gap:10px;flex:none;
+  }
+  .inspector-body{
+    flex:1 1 auto;min-height:0;overflow-y:auto;
+    padding:16px;display:flex;flex-direction:column;gap:14px;
+  }
+  .inspector-title{
+    font-size:19px;font-weight:720;letter-spacing:-.025em;line-height:1.28;
+    text-wrap:balance;word-break:break-word;max-width:36ch;
+  }
+  .inspector .card-summary{font-size:14px;line-height:1.64;max-width:66ch}
+  .inspector-foot{
+    padding:10px 16px;border-top:1px solid var(--border);flex:none;
+    display:flex;align-items:center;justify-content:space-between;gap:10px;
+    background:var(--surface);
+  }
+  .inspector-foot .act-btn{height:32px;width:32px;min-width:32px;min-height:32px;padding:0;border-color:var(--border);color:var(--muted)}
+  .inspector-foot .act-btn:hover{color:var(--fg);border-color:var(--border-strong)}
+  .inspector-foot .act-btn[aria-pressed="true"]{color:var(--surface);border-color:var(--fg)}
+  .inspector-foot .act-btn[data-act="dislike"][aria-pressed="true"]{color:#fff;border-color:var(--accent)}
+  .inspector-foot .act-btn[data-act="fav"][aria-pressed="true"]{color:#fff;border-color:#b45309}
+  .inspector-foot .act-btn span{display:none}
+  .inspector-foot .act-btn svg{width:15px;height:15px}
+  .inspector-foot .ext-domain{display:none}
+  .inspector-foot-right{display:flex;align-items:center;gap:12px;flex:none}
+  .inspector-nav{display:inline-flex;align-items:center;gap:4px}
+
+  .list-footer{
+    padding:14px 8px;text-align:center;font-size:12.5px;color:var(--muted);
+    display:flex;flex-direction:column;align-items:center;gap:10px;
+  }
+  .load-more-btn{
+    border:1px solid var(--border-strong);background:var(--surface);color:var(--fg);
+    border-radius:999px;padding:8px 16px;font:500 12.5px/1 inherit;cursor:pointer;
+    transition:background .15s var(--ease);
+  }
+  .load-more-btn:hover{background:var(--surface-2)}
+  .sheet-mask{align-items:center}
+  .sheet{border-radius:20px;padding:18px 20px}
+}
+@media (min-width:821px){
+  .split-layout{grid-template-columns:minmax(248px,40%) minmax(0,1fr);gap:14px}
+  .row-card{padding:11px 13px;border-radius:14px;gap:6px}
+  .row-card-title{font-size:15px;line-height:1.34}
+  .row-card-sum{font-size:13px}
+  .inspector{border-radius:var(--radius)}
+  .inspector-title{font-size:21px}
+  .inspector .card-summary{font-size:14.8px}
+}
+@media (min-width:1081px){
+  .kbd-row{display:inline-flex}
+  .split-layout{grid-template-columns:minmax(340px,42%) minmax(0,1fr);gap:20px}
+  .row-card{padding:13px 15px}
+  .inspector-head{padding:14px 22px 11px}
+  .inspector-body{padding:20px 22px 22px;gap:15px}
+  .inspector-title{font-size:22px}
+  .inspector .card-summary{font-size:15px;line-height:1.68}
+  .inspector-foot{padding:12px 22px}
+  .inspector-foot .act-btn:not(.icon-only){width:auto;padding:0 10px}
+  .inspector-foot .act-btn span{display:inline}
+  .inspector-foot .ext-domain{display:inline}
+}
+@media (hover:none){
+  .row-quick-acts{opacity:1}
+}
+
+/* 放大检视弹层 */
 .zoom-mask{
   position:fixed;inset:0;z-index:90;background:rgba(10,10,10,.78);
   display:none;align-items:center;justify-content:center;padding:14px;
 }
 .zoom-mask.open{display:flex}
 .zoom-box{
-  width:min(96vw,960px);height:min(86dvh,740px);border-radius:20px;overflow:hidden;
+  width:min(96vw,980px);height:min(86dvh,760px);border-radius:20px;overflow:hidden;
   position:relative;background:var(--surface);border:1px solid var(--border);
+  display:flex;align-items:center;justify-content:center;
 }
+.zoom-box img{max-width:100%;max-height:100%;object-fit:contain;display:block}
 .zoom-close{position:absolute;top:10px;left:10px;z-index:20}
+
+/* 轻弹原因 Chips 条 */
+.reason-toast{
+  position:fixed;left:50%;bottom:calc(max(22px,env(safe-area-inset-bottom) + 20px));
+  transform:translate(-50%,16px);z-index:70;
+  width:min(calc(100vw - 24px),540px);
+  padding:10px 13px;border-radius:16px;border:1px solid var(--border-strong);
+  background:color-mix(in srgb,var(--surface) 96%,transparent);
+  -webkit-backdrop-filter:blur(16px);backdrop-filter:blur(16px);
+  box-shadow:0 18px 44px -18px rgba(0,0,0,.32);
+  opacity:0;pointer-events:none;transition:opacity .2s var(--ease),transform .2s var(--ease);
+}
+@media (max-width:679px){
+  .reason-toast{bottom:calc(max(76px,env(safe-area-inset-bottom) + 68px))}
+}
+.reason-toast.show{opacity:1;pointer-events:auto;transform:translate(-50%,0)}
+.rt-head{font-size:12px;color:var(--muted);margin-bottom:8px;display:flex;justify-content:space-between;gap:8px}
+.rt-chips{display:flex;flex-wrap:wrap;gap:6px}
+.rt-chip{
+  border:1px solid var(--border);background:transparent;color:var(--fg);
+  border-radius:999px;padding:7px 12px;font:500 12.5px/1 inherit;min-height:36px;cursor:pointer;
+}
+@media (max-width:679px){.rt-chip{min-height:42px;font-size:13px}}
+.rt-chip.on{background:var(--fg);color:var(--surface);border-color:transparent}
+
+/* 抽屉弹层（主题切换 / 收藏库 / 短评） */
+.sheet-mask{
+  position:fixed;inset:0;z-index:80;background:rgba(0,0,0,.40);
+  display:none;align-items:flex-end;justify-content:center;padding:12px;
+}
+.sheet-mask.open{display:flex}
+.sheet{
+  width:100%;max-width:560px;max-height:82dvh;overflow-y:auto;overscroll-behavior:contain;
+  background:var(--surface);color:var(--fg);border:1px solid var(--border);
+  border-radius:24px;padding:18px 18px calc(18px + env(safe-area-inset-bottom));
+  box-shadow:0 24px 64px rgba(0,0,0,.35);
+}
+.sheet-head{display:flex;align-items:center;justify-content:space-between;gap:10px;margin-bottom:14px}
+.sheet-head h3{font-size:17px;font-weight:700}
 .sheet-head-actions{display:flex;align-items:center;gap:8px}
 .vault-link-btn{
   display:inline-flex;align-items:center;gap:4px;min-height:34px;padding:0 12px;border-radius:999px;
   background:var(--fg);color:var(--surface);text-decoration:none;font-size:12.5px;font-weight:600;white-space:nowrap;
 }
+.close-btn{
+  width:34px;height:34px;border-radius:999px;border:1px solid var(--border);
+  background:transparent;color:var(--fg);display:inline-flex;align-items:center;justify-content:center;cursor:pointer;
+}
+.close-btn:hover{border-color:var(--border-strong);background:var(--surface-2)}
 .fav-tabs{display:flex;gap:6px;margin-bottom:12px;overflow-x:auto;scrollbar-width:none}
 .fav-tabs button{
   flex:none;border:1px solid var(--border);background:transparent;color:var(--muted);
   border-radius:999px;padding:6px 11px;min-height:32px;font:500 12.5px/1 inherit;cursor:pointer;
 }
 .fav-tabs button[aria-selected="true"]{background:var(--fg);color:var(--surface);border-color:var(--fg)}
-
-/* 单手操作底栏（扁平 2D SVG + 按下实心反白） */
-.card-foot{
-  padding:10px 14px;border-top:1px solid var(--border);flex:none;
-  display:flex;align-items:center;justify-content:space-between;gap:8px;
-}
-.act-group{display:flex;align-items:center;gap:8px}
-.act-btn{
-  all:unset;box-sizing:border-box;cursor:pointer;
-  width:44px;height:44px;min-width:44px;min-height:44px;
-  border-radius:999px;border:1.5px solid color-mix(in srgb,var(--fg) 28%,transparent);
-  color:var(--fg);display:inline-flex;align-items:center;justify-content:center;
-  touch-action:manipulation;-webkit-tap-highlight-color:transparent;
-  transition:transform .16s var(--ease),background .18s var(--ease),border-color .18s var(--ease);
-}
-.act-btn:active{transform:scale(.92)}
-.act-btn svg{width:20px;height:20px;display:block;pointer-events:none}
-.act-btn[aria-pressed="true"]{background:var(--fg);border-color:var(--fg);color:var(--surface)}
-.act-btn[data-act="dislike"][aria-pressed="true"]{background:var(--accent);border-color:var(--accent);color:#fff}
-.act-btn[data-act="fav"][aria-pressed="true"]{background:#d97706;border-color:#d97706;color:#fff}
-.foot-hint{font-size:12px;color:var(--muted);white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
-
-/* 轻弹原因 Chips 条（不打断刷屏，可点可忽略） */
-.reason-toast{
-  position:fixed;left:50%;bottom:calc(max(76px,env(safe-area-inset-bottom) + 68px));
-  transform:translate(-50%,16px);z-index:60;
-  width:min(calc(100vw - 24px),520px);
-  padding:10px 12px;border-radius:18px;border:1px solid var(--border);
-  background:color-mix(in srgb,var(--surface) 95%,transparent);
-  -webkit-backdrop-filter:blur(16px);backdrop-filter:blur(16px);
-  box-shadow:0 16px 40px -16px rgba(0,0,0,.28);
-  opacity:0;pointer-events:none;transition:opacity .22s var(--ease),transform .22s var(--ease);
-}
-.reason-toast.show{opacity:1;pointer-events:auto;transform:translate(-50%,0)}
-.rt-head{font-size:12px;color:var(--muted);margin-bottom:8px;display:flex;justify-content:space-between}
-.rt-chips{display:flex;flex-wrap:wrap;gap:6px}
-.rt-chip{
-  border:1px solid var(--border);background:transparent;color:var(--fg);
-  border-radius:999px;padding:8px 12px;font:500 13px/1 inherit;min-height:44px;cursor:pointer;
-}
-.rt-chip.on{background:var(--fg);color:var(--surface);border-color:transparent}
-
-/* 抽屉弹层（主题切换 / 收藏库 / 短评） */
-.sheet-mask{
-  position:fixed;inset:0;z-index:80;background:rgba(0,0,0,.38);
-  display:none;align-items:flex-end;justify-content:center;padding:12px;
-}
-.sheet-mask.open{display:flex}
-.sheet{
-  width:100%;max-width:540px;max-height:82dvh;overflow-y:auto;overscroll-behavior:contain;
-  background:var(--surface);color:var(--fg);border:1px solid var(--border);
-  border-radius:24px;padding:18px 18px calc(18px + env(safe-area-inset-bottom));
-  box-shadow:0 24px 64px rgba(0,0,0,.35);
-}
-.sheet-head{display:flex;align-items:center;justify-content:space-between;margin-bottom:14px}
-.sheet-head h3{font-size:17px;font-weight:700}
-.close-btn{
-  width:36px;height:36px;border-radius:999px;border:1px solid var(--border);
-  background:transparent;color:var(--fg);font-size:18px;cursor:pointer;
-}
 .theme-item{
   width:100%;background:transparent;color:inherit;font:inherit;text-align:left;
-  padding:12px 14px;border-radius:16px;border:1px solid var(--border);margin-bottom:10px;
+  padding:12px 14px;border-radius:14px;border:1px solid var(--border);margin-bottom:10px;
   cursor:pointer;display:grid;gap:4px;
 }
 .theme-item.on{border-color:var(--accent);background:var(--accent-soft)}
-.theme-elems{display:flex;flex-wrap:wrap;gap:6px;margin-top:4px}
+.theme-elems{display:flex;flex-wrap:wrap;gap:5px;margin-top:4px}
 .fav-card{
-  padding:12px 14px;border-radius:16px;border:1px solid var(--border);margin-bottom:10px;
+  padding:12px 14px;border-radius:14px;border:1px solid var(--border);margin-bottom:10px;
   display:grid;gap:6px;
 }
 .fav-card a{color:var(--accent);font-size:13px;font-weight:600;text-decoration:none}
-.cmt-box{display:flex;gap:8px;margin-top:8px}
+.cmt-box{display:flex;gap:8px;margin-top:10px}
 .cmt-box input{
-  flex:1;min-width:0;min-height:44px;padding:8px 12px;border-radius:12px;
-  border:1px solid var(--border);background:transparent;color:var(--fg);font-size:16px;
+  flex:1;min-width:0;min-height:42px;padding:8px 12px;border-radius:12px;
+  border:1px solid var(--border-strong);background:transparent;color:var(--fg);font-size:15px;
 }
 .cmt-box button{
-  min-height:44px;padding:0 16px;border-radius:12px;border:0;
+  min-height:42px;padding:0 16px;border-radius:12px;border:0;
   background:var(--fg);color:var(--surface);font-weight:600;cursor:pointer;
 }
 
-.empty-card{justify-content:center;align-items:center;text-align:center;padding:28px;gap:14px}
-.empty-card p{color:var(--muted);max-width:300px}
+.empty-panel{
+  background:var(--surface);border-radius:var(--radius);box-shadow:var(--card-shadow);
+  display:flex;flex-direction:column;justify-content:center;align-items:center;
+  text-align:center;padding:36px 24px;gap:12px;width:100%;
+}
+.empty-panel h2{font-size:19px;font-weight:700;letter-spacing:-.02em}
+.empty-panel p{color:var(--muted);max-width:320px;font-size:13.5px}
 .cta-btn{
   border:0;background:var(--fg);color:var(--surface);border-radius:999px;
-  padding:12px 22px;font:600 14.5px/1 inherit;min-height:44px;cursor:pointer;
+  padding:11px 20px;font:600 14px/1 inherit;min-height:42px;cursor:pointer;
 }
+.cta-btn:hover{opacity:.9}
 
-@media (display-mode:standalone),(display-mode:fullscreen){
+/* 轻量骨架屏 */
+.skel-wrap{display:flex;flex-direction:column;gap:10px;width:100%}
+.skel-card{
+  background:var(--surface);border-radius:16px;box-shadow:var(--card-shadow);
+  padding:16px;display:flex;flex-direction:column;gap:10px;
+}
+.skel-line{height:12px;border-radius:6px;background:var(--surface-2)}
+
+@media (max-width:679px) and (display-mode:standalone),(max-width:679px) and (display-mode:fullscreen){
   html,body,.feed{height:100vh}
-  .topbar{background:var(--bg)}
+  .topbar{background:var(--bg);padding-bottom:8px}
 }
-
 @media (prefers-reduced-motion:reduce){
   *{animation:none!important;transition:none!important;scroll-behavior:auto!important}
 }
@@ -353,6 +699,13 @@ body[data-motion="spring-pop"] .slide.is-cur .card{animation:m-pop .44s var(--ea
 
 <header class="topbar">
   <div class="topbar-in">
+    <div class="brand">
+      <span class="brand-mark" aria-hidden="true">叼</span>
+      <div class="brand-text">
+        <span class="brand-name">DiaoDaily</span>
+        <span class="brand-sub" id="brand-sub">纸本编辑部</span>
+      </div>
+    </div>
     <nav class="channels" role="tablist" aria-label="频道">
       <button class="ch-btn" role="tab" data-ch="all" aria-selected="true">全部</button>
       <button class="ch-btn" role="tab" data-ch="news" aria-selected="false">资讯</button>
@@ -360,6 +713,12 @@ body[data-motion="spring-pop"] .slide.is-cur .card{animation:m-pop .44s var(--ea
       <button class="ch-btn" role="tab" data-ch="blog" aria-selected="false">博客</button>
     </nav>
     <div class="tools">
+      <div class="kbd-row" aria-label="快捷键提示">
+        <span class="kbd-pair"><kbd>j</kbd><kbd>k</kbd> 切换</span>
+        <span class="kbd-pair"><kbd>l</kbd> 赞</span>
+        <span class="kbd-pair"><kbd>x</kbd> 踩</span>
+        <span class="kbd-pair"><kbd>s</kbd> 藏</span>
+      </div>
       <button class="icon-btn" id="btn-theme" type="button" title="本周主题皮肤" aria-label="本周主题皮肤">
         <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="13.5" cy="6.5" r=".5" fill="currentColor"/><circle cx="17.5" cy="10.5" r=".5" fill="currentColor"/><circle cx="8.5" cy="7.5" r=".5" fill="currentColor"/><circle cx="6.5" cy="12.5" r=".5" fill="currentColor"/><path d="M12 2C6.5 2 2 6.5 2 12s4.5 10 10 10c.9 0 1.6-.7 1.6-1.6 0-.4-.2-.8-.4-1.1-.3-.3-.4-.7-.4-1.1 0-.9.7-1.6 1.6-1.6H16c3.3 0 6-2.7 6-6 0-4.9-4.5-8.6-10-8.6z"/></svg>
       </button>
@@ -374,23 +733,29 @@ body[data-motion="spring-pop"] .slide.is-cur .card{animation:m-pop .44s var(--ea
   <div class="cat-bar-in" id="cat-bar-in"></div>
 </nav>
 
-<main class="feed" id="feed" aria-live="polite"></main>
+<main class="feed" id="feed"></main>
 
 <div class="zoom-mask" id="zoom-mask">
   <div class="zoom-box" role="dialog" aria-modal="true" aria-label="放大检视">
     <button class="icon-btn zoom-close" id="zoom-close" type="button" aria-label="退出放大"></button>
-    <div id="zoom-stage" style="width:100%;height:100%"></div>
+    <div id="zoom-stage" style="width:100%;height:100%;display:flex;align-items:center;justify-content:center"></div>
   </div>
 </div>
 
 <div class="reason-toast" id="reason-toast" role="status">
-  <div class="rt-head"><span id="rt-title">选择原因（越点越准）</span><span style="opacity:.6">轻点即生效</span></div>
+  <div class="rt-head"><span id="rt-title">选择原因（越点越准）</span><span style="opacity:.65">轻点即生效</span></div>
   <div class="rt-chips" id="rt-chips"></div>
 </div>
 
 <div class="sheet-mask" id="sheet-mask">
-  <div class="sheet" role="dialog" aria-modal="true">
-    <div class="sheet-head"><h3 id="sheet-title"></h3><div class="sheet-head-actions"><span id="sheet-extra"></span><button class="close-btn" id="sheet-close" type="button" aria-label="关闭">×</button></div></div>
+  <div class="sheet" role="dialog" aria-modal="true" aria-labelledby="sheet-title">
+    <div class="sheet-head">
+      <h3 id="sheet-title"></h3>
+      <div class="sheet-head-actions">
+        <span id="sheet-extra"></span>
+        <button class="close-btn" id="sheet-close" type="button" aria-label="关闭"></button>
+      </div>
+    </div>
     <div id="sheet-body"></div>
   </div>
 </div>
@@ -400,10 +765,24 @@ body[data-motion="spring-pop"] .slide.is-cur .card{animation:m-pop .44s var(--ea
   "use strict";
   const BOOT_THEMES = /*THEMES_BOOT:START*/null/*THEMES_BOOT:END*/;
   const API_BASE = "";
-  const SVG_LIKE = '<svg viewBox="0 0 24 24"><path fill="currentColor" d="M1 21h4V9H1v12zm22-11c0-1.1-.9-2-2-2h-6.31l.95-4.57.03-.32c0-.41-.17-.79-.44-1.06L14.17 1 7.59 7.59C7.22 7.95 7 8.45 7 9v10c0 1.1.9 2 2 2h9c.83 0 1.54-.5 1.84-1.22l3.02-7.05c.09-.23.14-.47.14-.73v-2z"/></svg>';
-  const SVG_DISLIKE = '<svg viewBox="0 0 24 24"><path fill="currentColor" d="M15 3H6c-.83 0-1.54.5-1.84 1.22l-3.02 7.05c-.09.23-.14.47-.14.73v2c0 1.1.9 2 2 2h6.31l-.95 4.57-.03.32c0 .41.17.79.44 1.06L9.83 23l6.59-6.59c.36-.36.58-.86.58-1.41V5c0-1.1-.9-2-2-2zm4 0v12h4V3h-4z"/></svg>';
-  const SVG_FAV = '<svg viewBox="0 0 24 24"><path fill="currentColor" d="M12 17.27 18.18 21l-1.64-7.03L22 9.24l-7.19-.61L12 2 9.19 8.63 2 9.24l5.46 4.73L5.82 21z"/></svg>';
-  const SVG_CMT = '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M21 15a2 2 0 0 1-2 2H7l-4 4V5a2 2 0 0 1 2-2h14a2 2 0 0 1 2 2z"/></svg>';
+  const DESKTOP_MQL = window.matchMedia("(min-width: 680px)");
+
+  const SVG = {
+    like: '<svg viewBox="0 0 24 24"><path fill="currentColor" d="M1 21h4V9H1v12zm22-11c0-1.1-.9-2-2-2h-6.31l.95-4.57.03-.32c0-.41-.17-.79-.44-1.06L14.17 1 7.59 7.59C7.22 7.95 7 8.45 7 9v10c0 1.1.9 2 2 2h9c.83 0 1.54-.5 1.84-1.22l3.02-7.05c.09-.23.14-.47.14-.73v-2z"/></svg>',
+    dislike: '<svg viewBox="0 0 24 24"><path fill="currentColor" d="M15 3H6c-.83 0-1.54.5-1.84 1.22l-3.02 7.05c-.09.23-.14.47-.14.73v2c0 1.1.9 2 2 2h6.31l-.95 4.57-.03.32c0-.41.17.79.44 1.06L9.83 23l6.59-6.59c.36-.36.58-.86.58-1.41V5c0-1.1-.9-2-2-2zm4 0v12h4V3h-4z"/></svg>',
+    fav: '<svg viewBox="0 0 24 24"><path fill="currentColor" d="M12 17.27 18.18 21l-1.64-7.03L22 9.24l-7.19-.61L12 2 9.19 8.63 2 9.24l5.46 4.73L5.82 21z"/></svg>',
+    comment: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M21 15a2 2 0 0 1-2 2H7l-4 4V5a2 2 0 0 1 2-2h14a2 2 0 0 1 2 2z"/></svg>',
+    ext: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M7 17 17 7M7 7h10v10"/></svg>',
+    up: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><polyline points="18 15 12 9 6 15"/></svg>',
+    down: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><polyline points="6 9 12 15 18 9"/></svg>',
+    close: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><path d="M18 6 6 18M6 6l12 12"/></svg>',
+    star: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linejoin="round"><polygon points="12 2 15.09 8.26 22 9.27 17 14.14 18.18 21.02 12 17.77 5.82 21.02 7 14.14 2 9.27 8.91 8.26 12 2"/></svg>',
+    trend: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><polyline points="23 6 13.5 15.5 8.5 10.5 1 18"/><polyline points="17 6 23 6 23 12"/></svg>',
+    heart: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linejoin="round"><path d="M20.84 4.61a5.5 5.5 0 0 0-7.78 0L12 5.67l-1.06-1.06a5.5 5.5 0 0 0-7.78 7.78l1.06 1.06L12 21.23l7.78-7.78 1.06-1.06a5.5 5.5 0 0 0 0-7.78z"/></svg>',
+    repeat: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><polyline points="17 1 21 5 17 9"/><path d="M3 11V9a4 4 0 0 1 4-4h14"/><polyline points="7 23 3 19 7 15"/><path d="M21 13v2a4 4 0 0 1-4 4H3"/></svg>',
+    play: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linejoin="round"><rect x="3" y="4" width="18" height="16" rx="3"/><polygon points="10 9 15 12 10 15 10 9" fill="currentColor" stroke="none"/></svg>',
+    img: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linejoin="round"><rect x="3" y="5" width="18" height="14" rx="2"/><circle cx="8.5" cy="10" r="1.5"/><path d="m21 15-5-5L5 19"/></svg>',
+  };
 
   const DS = window.DiaoDesignStage;
   const NEWS_DISLIKE = [["no_info_gap","没信息差"],["low_quality","太水/AI味"],["not_interested","不关心这方向"],["author_mute","少推这作者"]];
@@ -412,6 +791,7 @@ body[data-motion="spring-pop"] .slide.is-cur .card{animation:m-pop .44s var(--ea
   const DESIGN_LIKE = [["great_ux","交互惊艳"],["great_ui","视觉高级"],["great_motion","微动效好"],["great_card","卡片好看"],["great_color","配色高级"],["great_type","排版好看"],["great_layout","版式舒服"]];
 
   const feedEl = document.getElementById("feed");
+  const brandSubEl = document.getElementById("brand-sub");
   const toastEl = document.getElementById("reason-toast");
   const rtTitleEl = document.getElementById("rt-title");
   const rtChipsEl = document.getElementById("rt-chips");
@@ -419,23 +799,31 @@ body[data-motion="spring-pop"] .slide.is-cur .card{animation:m-pop .44s var(--ea
   const sheetTitle = document.getElementById("sheet-title");
   const sheetExtra = document.getElementById("sheet-extra");
   const sheetBody = document.getElementById("sheet-body");
+  const sheetClose = document.getElementById("sheet-close");
   const catBar = document.getElementById("cat-bar");
   const catBarIn = document.getElementById("cat-bar-in");
   const zoomMask = document.getElementById("zoom-mask");
   const zoomStage = document.getElementById("zoom-stage");
   const zoomClose = document.getElementById("zoom-close");
-  if (DS && zoomClose) zoomClose.innerHTML = DS.icon("close", 18);
+  if (zoomClose) zoomClose.innerHTML = DS ? DS.icon("close", 17) : SVG.close;
+  if (sheetClose) sheetClose.innerHTML = DS ? DS.icon("close", 16) : SVG.close;
 
   const THEME_STORE_KEY = "dd-theme-week";
+  let isDesktop = DESKTOP_MQL.matches;
   let currentChannel = "all";
   let currentDesignCategory = "all";
   let loadedItems = [];
   let itemMap = new Map();
+  let renderedCount = 0;
   let loading = false;
   let hasMore = true;
   let includeSeen = false;
+  let lastErrorMsg = "";
   let activeThemes = [];
   let currentTheme = null;
+  let appliedThemeKeys = [];
+  let lastFocusBeforeZoom = null;
+  let lastFocusBeforeSheet = null;
   let curSlideId = null;
   let curActiveMs = 0;
   let curResumedAt = 0;
@@ -444,8 +832,13 @@ body[data-motion="spring-pop"] .slide.is-cur .card{animation:m-pop .44s var(--ea
   let feedAbort = null;
   let zoomIframe = null;
   let zoomItemId = null;
+  let splitListEl = null;
+  let splitInspectorEl = null;
+  let listFooterEl = null;
+  let listSentinelObserver = null;
 
-  const esc = s => String(s ?? "").replace(/[&<>"]/g, c => ({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;"}[c]));
+  const esc = s => String(s ?? "").replace(/[&<>"]/g, c => ({ "&":"&amp;", "<":"&lt;", ">":"&gt;", '"':"&quot;" }[c]));
+
   function safeUrl(u, allowLocal = false) {
     if (DS) return DS.safeUrl(u, allowLocal);
     const s = String(u || "").trim();
@@ -462,21 +855,191 @@ body[data-motion="spring-pop"] .slide.is-cur .card{animation:m-pop .44s var(--ea
     return "";
   }
 
+  function extractDomain(u) {
+    const clean = safeUrl(u);
+    if (!clean) return "";
+    try { return new URL(clean).hostname.replace(/^www\./i, ""); } catch (_) { return ""; }
+  }
+
+  function formatRelTime(publishedAt, dateStr) {
+    if (publishedAt) {
+      const ts = Date.parse(publishedAt);
+      if (Number.isFinite(ts)) {
+        const diffMin = Math.round((Date.now() - ts) / 60000);
+        if (diffMin >= -2 && diffMin < 60) return diffMin <= 1 ? "刚刚" : `${diffMin}m 前`;
+        if (diffMin >= 60 && diffMin < 1440) return `${Math.floor(diffMin / 60)}h 前`;
+        if (diffMin >= 1440 && diffMin < 10080) return `${Math.floor(diffMin / 1440)}天前`;
+      }
+    }
+    return dateStr || (publishedAt ? String(publishedAt).slice(0, 10) : "");
+  }
+
+  function fmtNum(n) {
+    const v = Number(n);
+    if (!Number.isFinite(v)) return "";
+    if (v >= 10000) return (v / 1000).toFixed(1).replace(/\.0$/, "") + "k";
+    return v.toLocaleString("en-US");
+  }
+
+  function extractMetrics(item) {
+    const p = item.payload || {};
+    const m = (p.metrics && typeof p.metrics === "object") ? p.metrics : {};
+    const out = [];
+    const pos = k => {
+      const v = Number(m[k]);
+      return Number.isFinite(v) && v > 0 ? v : 0;
+    };
+    if (pos("stars")) out.push({ icon: "star", text: fmtNum(pos("stars")) });
+    if (pos("stars_today")) out.push({ icon: "trend", text: `+${fmtNum(pos("stars_today"))} 今日` });
+    if (pos("points")) out.push({ icon: "trend", text: `${fmtNum(pos("points"))} pts` });
+    if (pos("likes")) out.push({ icon: "heart", text: fmtNum(pos("likes")) });
+    if (pos("upvotes") && !pos("points") && !pos("likes")) out.push({ icon: "trend", text: `${fmtNum(pos("upvotes"))} 赞` });
+    if (pos("reposts")) out.push({ icon: "repeat", text: fmtNum(pos("reposts")) });
+    const comm = pos("comments") || pos("replies");
+    if (comm) out.push({ icon: "comment", text: pos("points") && !pos("likes") ? `${fmtNum(comm)} 评论` : fmtNum(comm) });
+    if (pos("read_min")) out.push({ icon: "", text: `约 ${Math.round(pos("read_min"))} 分钟` });
+    if (pos("word_count")) out.push({ icon: "", text: `${fmtNum(Math.round(pos("word_count")))} 字`, detailOnly: !!pos("read_min") });
+    if (typeof m.language === "string" && m.language.trim()) out.push({ icon: "", text: m.language.trim().slice(0, 40) });
+    return out;
+  }
+
+  function extractScoreDims(item) {
+    const ms = item.muse_scores || {};
+    const defs = [["info_gap", "信息差"], ["actionability", "可执行"], ["relevance", "相关性"]];
+    const dims = [];
+    for (const [k, label] of defs) {
+      const v = Number(ms[k]);
+      if (Number.isFinite(v) && v > 0) dims.push({ key: k, label, val: Math.min(10, Math.max(0, v)) });
+    }
+    return dims;
+  }
+
+  function extractDisplayTags(item, limit) {
+    const seen = new Set();
+    const out = [];
+    for (const raw of [...(item.entities || []), ...(item.tags || [])]) {
+      const s = String(raw ?? "").trim();
+      if (!s || /^(?:src|format|elem|pick):/.test(s)) continue;
+      const label = s.replace(/^topic:/, "").trim();
+      if (!label) continue;
+      const key = label.toLowerCase();
+      if (seen.has(key)) continue;
+      seen.add(key);
+      out.push(label);
+      if (out.length >= limit) break;
+    }
+    return out;
+  }
+
+  function extractNewsMedia(item) {
+    if (item.channel === "design") return [];
+    const p = item.payload || {};
+    const rawList = [];
+    if (Array.isArray(p.media)) rawList.push(...p.media);
+    if (!rawList.length && p.preview_img) rawList.push({ src: p.preview_img, kind: "image" });
+    if (!rawList.length && p.image) rawList.push({ src: p.image, kind: "image" });
+    const seen = new Set();
+    const out = [];
+    for (const entry of rawList) {
+      const rawSrc = typeof entry === "string" ? entry : (entry && (entry.src || entry.url));
+      const src = safeUrl(rawSrc, false);
+      if (!src || seen.has(src)) continue;
+      seen.add(src);
+      const kindRaw = typeof entry === "object" && entry ? String(entry.kind || entry.type || "").toLowerCase() : "";
+      const isVideo = kindRaw.startsWith("video") || /\.(?:mp4|webm|mov)(?:[?#]|$)/i.test(src);
+      const poster = typeof entry === "object" && entry && entry.poster ? safeUrl(entry.poster, false) : "";
+      const alt = typeof entry === "object" && entry && entry.alt ? String(entry.alt).slice(0, 140) : (item.title || "");
+      out.push({ src, isVideo, poster, alt });
+      if (out.length >= 4) break;
+    }
+    return out;
+  }
+
+  function extractRelatedLinks(item) {
+    const p = item.payload || {};
+    const mainUrl = safeUrl(item.url);
+    const seen = new Set(mainUrl ? [mainUrl] : []);
+    const out = [];
+    const pushLink = (rawUrl, label, src) => {
+      const url = safeUrl(rawUrl);
+      if (!url || seen.has(url)) return;
+      seen.add(url);
+      const host = extractDomain(url);
+      const text = String(label || "").trim() || (src ? `${String(src).toUpperCase()} 讨论` : host);
+      out.push({ url, text: text.slice(0, 72), host });
+    };
+    if (p.discuss) {
+      pushLink(p.discuss, item.source === "hn" ? "HN 讨论串" : "原站讨论", item.source);
+    }
+    const also = Array.isArray(p.also) ? p.also : [];
+    for (const a of also) {
+      if (!a || typeof a !== "object") continue;
+      pushLink(a.url, a.label || a.title, a.source);
+      if (out.length >= 5) break;
+    }
+    return out;
+  }
+
+  function sourceMeta(item) {
+    const isDesign = item.channel === "design";
+    const isBlog = item.channel === "blog";
+    const label = isDesign ? (item.kind || "Web") : (isBlog ? "每日精选博客" : (item.source || "news").toUpperCase());
+    const cls = isDesign ? "is-design" : (isBlog ? "is-blog" : "");
+    return { isDesign, isBlog, label, cls };
+  }
+
+  function renderMetaHtml(item, opts = {}) {
+    const { isDesign, label, cls } = sourceMeta(item);
+    const p = item.payload || {};
+    const catLabel = isDesign && DS ? DS.categoryLabel(item.category || p.category, true) : "";
+    const craftBadge = opts.showCraft && isDesign && DS ? DS.formatCraftBadge(p.craft_meta, p.fidelity) : null;
+    const topicText = !opts.compact && item.topic && item.topic.toLowerCase() !== String(item.source || "").toLowerCase() ? item.topic : "";
+    const timeText = formatRelTime(item.published_at, item.date);
+    return `
+      <div class="meta-line">
+        <div class="meta-left">
+          <span class="src-tag ${cls}">${esc(label)}</span>
+          ${catLabel ? `<span class="src-tag is-accent">${esc(catLabel)}</span>` : (item.focus ? `<span class="src-tag is-accent">${esc(item.focus)}</span>` : "")}
+          ${item.author ? `<span class="meta-author">${esc(item.author)}</span>` : ""}
+          ${topicText ? `<span class="meta-sep">·</span><span class="meta-topic">${esc(topicText)}</span>` : ""}
+          ${craftBadge ? `<span class="src-tag ${craftBadge.tone === "warn" ? "is-accent" : (craftBadge.tone === "good" ? "is-good" : "is-muted")}">${esc(craftBadge.text)}</span>` : ""}
+          ${item.explore ? `<span class="src-tag is-accent">探索</span>` : ""}
+          ${item.seen_replay ? `<span class="src-tag is-muted">遗珠</span>` : ""}
+        </div>
+        ${timeText ? `<span class="meta-time" title="${esc(item.date || "")}">${esc(timeText)}</span>` : ""}
+      </div>
+    `;
+  }
+
+  function renderMetricsHtml(metrics, compact = false) {
+    const list = compact ? metrics.filter(m => !m.detailOnly).slice(0, 3) : metrics;
+    if (!list.length) return "";
+    return `<div class="metrics-line">${list.map(m => `<span class="metric-chip">${m.icon ? (SVG[m.icon] || "") : ""}${esc(m.text)}</span>`).join("")}</div>`;
+  }
+
   function applyTheme(th) {
     if (!th) return;
     currentTheme = th;
     const root = document.documentElement;
+    appliedThemeKeys.forEach(k => root.style.removeProperty(k));
+    appliedThemeKeys = [];
+    let safeBg = "";
     Object.entries(th.vars || {}).forEach(([k, v]) => {
       if (!/^--[a-z0-9-]+$/.test(k)) return;
-      const vs = String(v ?? "");
-      if (/[;{}]|\/\*|(?:url|image-set|cross-fade)\s*\(|<\/style/i.test(vs)) return;
+      const vs = String(v ?? "").trim();
+      if (!vs || /[;{}\\]|\/\*|(?:url|image-set|cross-fade|expression)\s*\(|<\/style/i.test(vs)) return;
       root.style.setProperty(k, vs);
+      appliedThemeKeys.push(k);
+      if (k === "--bg") safeBg = vs;
     });
     document.body.dataset.cardStyle = th.card_style || "editorial-paper";
     document.body.dataset.motion = th.motion || "blur-reveal";
     document.body.dataset.bgPattern = th.bg_pattern || "paper-grain";
+    if (brandSubEl) {
+      brandSubEl.textContent = [th.name, th.week].filter(Boolean).join(" · ") || "随手刷";
+    }
     const metaTheme = document.querySelector('meta[name="theme-color"]');
-    if (metaTheme && th.vars && th.vars["--bg"]) metaTheme.setAttribute("content", th.vars["--bg"]);
+    if (metaTheme) metaTheme.setAttribute("content", safeBg || "#f5f1e8");
   }
 
   function pickPreferredTheme(themes, fallback) {
@@ -518,7 +1081,14 @@ body[data-motion="spring-pop"] .slide.is-cur .card{animation:m-pop .44s var(--ea
       author: (item.author || "").slice(0, 120),
       topic: (item.topic || "").slice(0, 80),
       tags: (item.tags || []).slice(0, 15),
-      meta: { date: item.date || "", kind: item.kind || "", focus: item.focus || "", category: item.category || (item.payload || {}).category || "", entities: item.entities || [], ...extraMeta },
+      meta: {
+        date: item.date || "",
+        kind: item.kind || "",
+        focus: item.focus || "",
+        category: item.category || (item.payload || {}).category || "",
+        entities: item.entities || [],
+        ...extraMeta,
+      },
     };
     const sUrl = safeUrl(item.url);
     if (sUrl) body.item_url = sUrl;
@@ -533,6 +1103,14 @@ body[data-motion="spring-pop"] .slide.is-cur .card{animation:m-pop .44s var(--ea
 
   function getActiveMs() {
     return curActiveMs + (curResumedAt && !document.hidden ? (Date.now() - curResumedAt) : 0);
+  }
+
+  function setActiveItemForDwell(id) {
+    if (!id || id === curSlideId) return;
+    flushDwell(curSlideId);
+    curSlideId = id;
+    curActiveMs = 0;
+    curResumedAt = document.hidden ? 0 : Date.now();
   }
 
   function flushDwell(prevId) {
@@ -594,10 +1172,74 @@ body[data-motion="spring-pop"] .slide.is-cur .card{animation:m-pop .44s var(--ea
     toastTimer = setTimeout(() => toastEl.classList.remove("show"), side === "dislike" && item.channel === "design" ? 3800 : 2800);
   }
 
+  function releaseContainerMedia(el, itemId, teardown = false) {
+    if (!el) return;
+    if (teardown && DS && DS.cleanupStage) {
+      DS.cleanupStage(el);
+    } else {
+      // 保留 DOM 的移动端远距回收：暂存 srcdoc 以便滑回时恢复，同时释放视频缓冲
+      el.querySelectorAll("iframe.ds-demo-frame").forEach(ifr => {
+        const sd = ifr.getAttribute("srcdoc");
+        if (sd) {
+          ifr._lazySrcdoc = sd;
+          ifr.removeAttribute("srcdoc");
+        }
+      });
+      if (DS) {
+        DS.releaseMedia(el);
+      } else {
+        el.querySelectorAll("video").forEach(vid => {
+          try { vid.pause(); } catch (_) {}
+          if (vid.src && vid.src.startsWith("blob:")) {
+            try { URL.revokeObjectURL(vid.src); } catch (_) {}
+          }
+          if (vid.hasAttribute("src")) {
+            vid.removeAttribute("src");
+            try { vid.load(); } catch (_) {}
+          }
+        });
+      }
+    }
+    const item = itemId ? itemMap.get(itemId) : null;
+    if (item) item._iframe = null;
+  }
+
+  function restoreSlideMedia(sec, item) {
+    if (!sec || !item) return;
+    const ifr = sec.querySelector("iframe.ds-demo-frame");
+    if (ifr) {
+      if (!ifr.hasAttribute("srcdoc") && ifr._lazySrcdoc) {
+        ifr.setAttribute("srcdoc", ifr._lazySrcdoc);
+        delete ifr._lazySrcdoc;
+      }
+      item._iframe = ifr;
+    }
+    sec.querySelectorAll("video.news-media-video").forEach(vid => {
+      if (!vid.hasAttribute("src") && vid.dataset.src) {
+        const clean = safeUrl(vid.dataset.src, false);
+        if (clean) vid.src = clean;
+      }
+    });
+    if (document.hidden) return;
+    const vid = sec.querySelector(".design-stage video");
+    if (vid) {
+      if (DS) {
+        DS.activateVideo(vid, item, () => !document.hidden && sec.classList.contains("is-cur"));
+      } else {
+        if (!vid.src && vid.dataset.src) {
+          const vSrc = safeUrl(vid.dataset.src, true);
+          if (vSrc) vid.src = vSrc;
+        }
+        vid.play().catch(() => {});
+      }
+    }
+  }
+
   function openZoom(item) {
     if (!DS) return;
+    lastFocusBeforeZoom = document.activeElement instanceof HTMLElement ? document.activeElement : null;
     feedEl.querySelectorAll("video").forEach(v => { try { v.pause(); } catch (_) {} });
-    DS.releaseMedia(zoomStage);
+    releaseContainerMedia(zoomStage, null, true);
     zoomStage.innerHTML = "";
     zoomItemId = item.item_id;
     zoomIframe = null;
@@ -607,78 +1249,119 @@ body[data-motion="spring-pop"] .slide.is-cur .card{animation:m-pop .44s var(--ea
     });
     zoomStage.appendChild(built.el);
     const v = zoomStage.querySelector("video");
-    if (v) DS.activateVideo(v, item, true);
+    if (v && !document.hidden) DS.activateVideo(v, item, () => !document.hidden && zoomMask.classList.contains("open"));
     zoomMask.classList.add("open");
+    if (zoomClose) zoomClose.focus({ preventScroll: true });
   }
+
+  function openImageZoom(src, alt) {
+    const clean = safeUrl(src, false);
+    if (!clean) return;
+    lastFocusBeforeZoom = document.activeElement instanceof HTMLElement ? document.activeElement : null;
+    feedEl.querySelectorAll("video").forEach(v => { try { v.pause(); } catch (_) {} });
+    releaseContainerMedia(zoomStage, null, true);
+    zoomStage.innerHTML = "";
+    zoomItemId = null;
+    zoomIframe = null;
+    const img = document.createElement("img");
+    img.src = clean;
+    img.alt = alt || "";
+    img.referrerPolicy = "no-referrer";
+    zoomStage.appendChild(img);
+    zoomMask.classList.add("open");
+    if (zoomClose) zoomClose.focus({ preventScroll: true });
+  }
+
   function closeZoom() {
-    if (DS) DS.releaseMedia(zoomStage);
+    releaseContainerMedia(zoomStage, null, true);
     zoomStage.innerHTML = "";
     zoomIframe = null;
     zoomItemId = null;
     zoomMask.classList.remove("open");
+    if (lastFocusBeforeZoom && lastFocusBeforeZoom.isConnected) {
+      lastFocusBeforeZoom.focus({ preventScroll: true });
+    }
+    lastFocusBeforeZoom = null;
   }
   if (zoomClose) zoomClose.onclick = closeZoom;
   if (zoomMask) zoomMask.onclick = e => { if (e.target === zoomMask) closeZoom(); };
 
-  function renderCategoryBar() {
-    if (!DS || !catBarIn) return;
-    const show = currentChannel === "design";
-    catBar.classList.toggle("open", show);
-    document.body.classList.toggle("has-cat-bar", show);
-    catBarIn.innerHTML = "";
-    if (!show) return;
-    [["all", "全部"], ...DS.CATEGORY_ORDER.map(c => [c, DS.categoryLabel(c, true)])].forEach(([key, label]) => {
-      const b = document.createElement("button");
-      b.type = "button";
-      b.className = "cat-chip";
-      b.textContent = label;
-      b.setAttribute("aria-pressed", currentDesignCategory === key ? "true" : "false");
-      b.onclick = () => {
-        if (currentDesignCategory === key) return;
-        currentDesignCategory = key;
-        resetFeed("design");
-      };
-      catBarIn.appendChild(b);
+  function syncItemVoteUI(id) {
+    const item = itemMap.get(id);
+    if (!item) return;
+    const st = item.state || {};
+    const sel = CSS.escape(id);
+    feedEl.querySelectorAll(`[data-item-id="${sel}"]`).forEach(host => {
+      host.classList.toggle("is-dismissed", st.vote === "dislike");
+      host.querySelectorAll("[data-act]").forEach(btn => {
+        const a = btn.dataset.act;
+        const on = a === "fav" ? !!st.fav : (a === "comment" ? !!st.comment : st.vote === a);
+        btn.setAttribute("aria-pressed", on ? "true" : "false");
+      });
     });
   }
 
-  function renderSlide(item) {
-    const sec = document.createElement("section");
-    sec.className = "slide";
-    sec.dataset.id = item.item_id;
+  function handleAction(item, act) {
+    item.state = item.state || {};
+    const st = item.state;
+    if (act === "like" || act === "dislike") {
+      if (st.vote === act) {
+        st.vote = null;
+        st.reasons = [];
+        syncItemVoteUI(item.item_id);
+        postSignal(item, "unvote");
+        toastEl.classList.remove("show");
+      } else {
+        st.vote = act;
+        st.reasons = [];
+        syncItemVoteUI(item.item_id);
+        postSignal(item, act);
+        showReasonToast(item, act);
+        if (act === "dislike" && item.item_id === curSlideId) {
+          const targetId = item.item_id;
+          const seq = feedSeq;
+          setTimeout(() => {
+            if (seq !== feedSeq || curSlideId !== targetId) return;
+            if ((item.state || {}).vote !== "dislike") return;
+            if (zoomMask.classList.contains("open") || sheetMask.classList.contains("open")) return;
+            goRelative(1);
+          }, 220);
+        }
+      }
+    } else if (act === "fav") {
+      st.fav = !st.fav;
+      syncItemVoteUI(item.item_id);
+      postSignal(item, st.fav ? "fav" : "unfav");
+    } else if (act === "comment") {
+      openCommentSheet(item, () => syncItemVoteUI(item.item_id));
+    }
+  }
+
+  function makeActBtn(item, act, svg, title, withLabel = false) {
     const st = item.state || {};
+    const on = act === "fav" ? !!st.fav : (act === "comment" ? !!st.comment : st.vote === act);
+    const b = document.createElement("button");
+    b.type = "button";
+    b.className = withLabel ? "act-btn" : "act-btn icon-only";
+    b.dataset.act = act;
+    b.title = title;
+    b.setAttribute("aria-label", title);
+    b.setAttribute("aria-pressed", on ? "true" : "false");
+    b.innerHTML = withLabel ? `${svg}<span>${esc(title)}</span>` : svg;
+    b.onclick = e => {
+      e.stopPropagation();
+      handleAction(item, act);
+    };
+    return b;
+  }
+
+  function populateDetailBody(body, item, isInspector) {
     const p = item.payload || {};
     const isDesign = item.channel === "design";
-    const isBlog = item.channel === "blog";
-    const srcName = isDesign ? (item.kind || "Web") : (isBlog ? "📝 每日精选博客" : (item.source || "news").toUpperCase());
-
-    const card = document.createElement("article");
-    card.className = "card";
-
-    // Header
-    const head = document.createElement("div");
-    head.className = "card-head";
-    const badges = document.createElement("div");
-    badges.className = "badges";
-    const catLabel = isDesign && DS ? DS.categoryLabel(item.category || p.category, true) : "";
-    const craftBadge = isDesign && DS ? DS.formatCraftBadge(p.craft_meta, p.fidelity) : null;
-    badges.innerHTML = `<span class="badge ${isDesign ? "kind" : ""}">${esc(srcName)}</span>` +
-      (catLabel ? `<span class="badge">${esc(catLabel)}</span>` : (item.focus ? `<span class="badge">${esc(item.focus)}</span>` : "")) +
-      (item.author ? `<span class="badge muted">${esc(item.author)}</span>` : "") +
-      (craftBadge ? `<span class="badge ${craftBadge.tone === "warn" ? "craft-warn" : (craftBadge.tone === "good" ? "craft-good" : "muted")}">${esc(craftBadge.text)}</span>` : "") +
-      (item.explore ? `<span class="badge">探索</span>` : "") +
-      (item.seen_replay ? `<span class="badge muted">遗珠回放</span>` : "");
-    const dt = document.createElement("span");
-    dt.className = "meta-time";
-    dt.textContent = item.date || "";
-    head.append(badges, dt);
-
-    // Body
-    const body = document.createElement("div");
-    body.className = isDesign ? "card-body is-design" : "card-body is-text";
+    body.classList.toggle("is-design-body", isDesign);
 
     const h2 = document.createElement("h2");
-    h2.className = "card-title";
+    h2.className = isInspector ? "inspector-title" : "card-title";
     h2.textContent = item.title;
     body.appendChild(h2);
 
@@ -716,20 +1399,23 @@ body[data-motion="spring-pop"] .slide.is-cur .card{animation:m-pop .44s var(--ea
         };
         sum.onclick = toggleSum;
         sum.onkeydown = e => {
-          if (e.key === "Enter" || e.key === " ") {
-            e.preventDefault();
-            toggleSum();
-          }
+          if (e.key === "Enter" || e.key === " ") { e.preventDefault(); toggleSum(); }
         };
         body.appendChild(sum);
       }
 
       if (p.how || p.fresh) {
-        const fold = document.createElement("details");
-        fold.className = "card-why-fold";
-        const preview = p.fresh || p.how;
-        fold.innerHTML = `<summary><span>${esc(preview)}</span>${DS.icon("chevronDown", 14)}</summary><div class="why-detail">${p.how ? `<div><b>怎么玩：</b>${esc(p.how)}</div>` : ""}${p.fresh ? `<div><b>新鲜点：</b>${esc(p.fresh)}</div>` : ""}</div>`;
-        body.appendChild(fold);
+        if (isInspector) {
+          const sec = document.createElement("div");
+          sec.className = "detail-section";
+          sec.innerHTML = `<div class="detail-label">拆解笔记</div><div style="font-size:13.2px;line-height:1.58;display:grid;gap:5px">${p.how ? `<div><strong>怎么玩：</strong>${esc(p.how)}</div>` : ""}${p.fresh ? `<div><strong>新鲜点：</strong>${esc(p.fresh)}</div>` : ""}</div>`;
+          body.appendChild(sec);
+        } else {
+          const fold = document.createElement("details");
+          fold.className = "card-why-fold";
+          fold.innerHTML = `<summary><span>${esc(p.fresh || p.how)}</span>${DS.icon("chevronDown", 14)}</summary><div class="why-detail">${p.how ? `<div><b>怎么玩：</b>${esc(p.how)}</div>` : ""}${p.fresh ? `<div><b>新鲜点：</b>${esc(p.fresh)}</div>` : ""}</div>`;
+          body.appendChild(fold);
+        }
       }
 
       const dtools = document.createElement("div");
@@ -738,7 +1424,9 @@ body[data-motion="spring-pop"] .slide.is-cur .card{animation:m-pop .44s var(--ea
       const validKnobs = DS.normalizeKnobs(p.knobs);
       if (validKnobs.length && p.demo_html) {
         const kb = document.createElement("button");
-        kb.type = "button"; kb.className = "mini-btn"; kb.innerHTML = `${DS.icon("sliders", 14)} 调参`;
+        kb.type = "button";
+        kb.className = "mini-btn";
+        kb.innerHTML = `${DS.icon("sliders", 14)} 调参`;
         knobsPanel = document.createElement("div");
         knobsPanel.className = "knobs-panel";
         knobsPanel.style.display = "none";
@@ -754,7 +1442,9 @@ body[data-motion="spring-pop"] .slide.is-cur .card{animation:m-pop .44s var(--ea
           if (k.type === "select") {
             k.options.forEach(o => {
               const op = document.createElement("option");
-              op.value = o; op.textContent = o; if (String(o) === String(k.value)) op.selected = true;
+              op.value = o;
+              op.textContent = o;
+              if (String(o) === String(k.value)) op.selected = true;
               inp.appendChild(op);
             });
           } else {
@@ -778,7 +1468,9 @@ body[data-motion="spring-pop"] .slide.is-cur .card{animation:m-pop .44s var(--ea
       }
       if (p.code || (Array.isArray(p.palette) && p.palette.length) || (Array.isArray(p.type_scale) && p.type_scale.length)) {
         const cb = document.createElement("button");
-        cb.type = "button"; cb.className = "mini-btn pri"; cb.innerHTML = `${DS.icon("copy", 13)} 复制给 AI`;
+        cb.type = "button";
+        cb.className = "mini-btn pri";
+        cb.innerHTML = `${DS.icon("copy", 13)} 复制给 AI`;
         cb.onclick = async () => {
           markEngage("copy_ai");
           try {
@@ -789,13 +1481,13 @@ body[data-motion="spring-pop"] .slide.is-cur .card{animation:m-pop .44s var(--ea
         };
         dtools.appendChild(cb);
       }
-      if (linkUrl) {
+      if (!isInspector && linkUrl) {
         const a = document.createElement("a");
         a.className = "src-link";
         a.href = linkUrl;
         a.target = "_blank";
         a.rel = "noopener";
-        a.innerHTML = `原站 ${DS.icon("external", 13)}`;
+        a.innerHTML = `原站 ${SVG.ext}`;
         a.onclick = () => { item._engaged = true; postSignal(item, "open"); };
         dtools.appendChild(a);
       }
@@ -808,184 +1500,758 @@ body[data-motion="spring-pop"] .slide.is-cur .card{animation:m-pop .44s var(--ea
         sum.textContent = item.summary;
         body.appendChild(sum);
       }
+
+      const mediaItems = extractNewsMedia(item);
+      if (mediaItems.length) {
+        const wrap = document.createElement("div");
+        wrap.className = "news-media" + (mediaItems.length > 1 ? " is-multi" : "");
+        const pruneWrap = () => {
+          if (!wrap.children.length) wrap.remove();
+          else wrap.classList.toggle("is-multi", wrap.children.length > 1);
+        };
+        mediaItems.forEach(m => {
+          if (m.isVideo) {
+            const vid = document.createElement("video");
+            vid.className = "news-media-video";
+            vid.dataset.src = m.src;
+            vid.src = m.src;
+            vid.controls = true;
+            vid.playsInline = true;
+            vid.muted = true;
+            vid.preload = "metadata";
+            if (m.poster) vid.poster = m.poster;
+            vid.onerror = () => {
+              if (!vid.getAttribute("src")) return;
+              vid.remove();
+              pruneWrap();
+            };
+            wrap.appendChild(vid);
+          } else {
+            const btn = document.createElement("button");
+            btn.type = "button";
+            btn.className = "news-media-item";
+            btn.setAttribute("aria-label", "放大查看附图");
+            const img = document.createElement("img");
+            img.src = m.src;
+            img.alt = m.alt;
+            img.loading = "lazy";
+            img.decoding = "async";
+            img.referrerPolicy = "no-referrer";
+            img.onerror = () => { btn.remove(); pruneWrap(); };
+            btn.onclick = () => openImageZoom(m.src, m.alt);
+            btn.appendChild(img);
+            wrap.appendChild(btn);
+          }
+        });
+        if (wrap.children.length) body.appendChild(wrap);
+      }
+
       const fit = (item.muse_scores || {}).fit_reason;
       if (fit) {
         const wp = document.createElement("div");
-        wp.className = "card-why-pill";
-        wp.textContent = "推荐理由：" + fit;
+        wp.className = "why-note";
+        wp.innerHTML = `<strong>推荐理由：</strong>${esc(fit)}`;
         body.appendChild(wp);
+      }
+
+      const quote = typeof p.quote === "string" ? p.quote.trim() : "";
+      if (quote) {
+        if (isInspector) {
+          const sec = document.createElement("div");
+          sec.className = "detail-section";
+          sec.innerHTML = `<div class="detail-label">原文关键句</div><div class="quote-box">${esc(quote)}</div>`;
+          body.appendChild(sec);
+        } else {
+          const qb = document.createElement("div");
+          qb.className = "quote-box";
+          qb.textContent = quote;
+          body.appendChild(qb);
+        }
+      }
+
+      const bullets = Array.isArray(p.bullets)
+        ? p.bullets.map(x => String(x ?? "").trim()).filter(Boolean).slice(0, isInspector ? 6 : 3)
+        : [];
+      if (bullets.length) {
+        const listHtml = `<ul>${bullets.map(b => `<li>${esc(b)}</li>`).join("")}</ul>`;
+        if (isInspector) {
+          const sec = document.createElement("div");
+          sec.className = "detail-section";
+          sec.innerHTML = `<div class="detail-label">核心要点</div><div class="quote-box">${listHtml}</div>`;
+          body.appendChild(sec);
+        } else {
+          const qb = document.createElement("div");
+          qb.className = "quote-box";
+          qb.innerHTML = listHtml;
+          body.appendChild(qb);
+        }
       }
     }
 
-    const seenTags = new Set();
-    const showTags = [];
-    for (const raw of [...(item.entities || []), ...(item.tags || [])]) {
-      const s = String(raw ?? "").trim();
-      if (!s || /^(?:src|format|elem|pick):/.test(s)) continue;
-      const label = s.replace(/^topic:/, "").trim();
-      if (!label) continue;
-      const key = label.toLowerCase();
-      if (seenTags.has(key)) continue;
-      seenTags.add(key);
-      showTags.push(label);
-      if (showTags.length >= 6) break;
-    }
-    if (showTags.length) {
-      const tg = document.createElement("div");
-      tg.className = "card-tags";
-      tg.innerHTML = showTags.slice(0, isDesign ? 4 : 6).map(t => `<span class="tag">${esc(t)}</span>`).join("");
-      body.appendChild(tg);
+    const dims = extractScoreDims(item);
+    const keyWhy = Array.isArray(item.key_why) ? item.key_why.filter(Boolean).slice(0, 3) : [];
+    if (dims.length || (isInspector && keyWhy.length)) {
+      const sec = document.createElement("div");
+      sec.className = isInspector ? "detail-section" : "";
+      if (!isInspector) sec.style.cssText = "display:flex;flex-direction:column;gap:6px;flex:none";
+      const labelText = `排序依据${keyWhy.length ? ` · 命中「${keyWhy.join(" / ")}」` : ""}`;
+      sec.innerHTML = (isInspector || keyWhy.length ? `<div class="detail-label">${esc(labelText)}</div>` : "") +
+        (dims.length ? `<div class="score-grid">${dims.map(d => `
+          <div class="score-cell">
+            <div class="score-cell-top"><span>${esc(d.label)}</span><strong>${d.val.toFixed(1)}</strong></div>
+            <div class="score-track"><div class="score-fill ${d.val >= 9 ? "hi" : ""}" style="width:${Math.round(d.val * 10)}%"></div></div>
+          </div>
+        `).join("")}</div>` : "");
+      body.appendChild(sec);
     }
 
-    if ((!isDesign || !DS) && linkUrl) {
+    const showTags = extractDisplayTags(item, isInspector ? 6 : 4);
+    const metrics = extractMetrics(item);
+    if (showTags.length || metrics.length) {
+      const metaFoot = document.createElement("div");
+      metaFoot.style.cssText = "display:flex;align-items:center;justify-content:space-between;gap:8px;flex-wrap:wrap;flex:none";
+      if (showTags.length) {
+        const tg = document.createElement("div");
+        tg.className = "card-tags";
+        tg.innerHTML = showTags.map(t => `<span class="tag">${esc(t)}</span>`).join("");
+        metaFoot.appendChild(tg);
+      }
+      if (metrics.length) {
+        metaFoot.insertAdjacentHTML("beforeend", renderMetricsHtml(metrics, false));
+      }
+      body.appendChild(metaFoot);
+    }
+
+    const related = extractRelatedLinks(item);
+    if (related.length) {
+      const alsoEl = document.createElement("div");
+      alsoEl.className = "also-block";
+      alsoEl.innerHTML = `<span>${isInspector ? "同事件延伸：" : "延伸："}</span>` +
+        related.slice(0, isInspector ? 5 : 2).map(a =>
+          `<a href="${esc(a.url)}" target="_blank" rel="noopener">${esc(a.text)}${isInspector && a.host ? ` (${esc(a.host)})` : ""}</a>`
+        ).join('<span class="meta-sep">·</span>');
+      alsoEl.querySelectorAll("a").forEach(a => {
+        a.onclick = () => { item._engaged = true; postSignal(item, "open", { via: "also" }); };
+      });
+      body.appendChild(alsoEl);
+    }
+  }
+
+  /* ---- 手机端卡片构建与吸附观测 ---- */
+  function renderMobileSlide(item, idx) {
+    const sec = document.createElement("section");
+    sec.className = "slide" + ((item.state || {}).vote === "dislike" ? " is-dismissed" : "");
+    sec.dataset.id = item.item_id;
+    sec.dataset.itemId = item.item_id;
+
+    const card = document.createElement("article");
+    card.className = "card";
+
+    const head = document.createElement("div");
+    head.className = "card-head";
+    head.innerHTML = renderMetaHtml(item, { compact: true, showCraft: true }) +
+      `<span class="slide-count" data-slide-idx="${idx}">${idx + 1}/${loadedItems.length}</span>`;
+
+    const body = document.createElement("div");
+    body.className = "card-body";
+    populateDetailBody(body, item, false);
+
+    const foot = document.createElement("div");
+    foot.className = "card-foot";
+    const grp = document.createElement("div");
+    grp.className = "act-group";
+    grp.append(
+      makeActBtn(item, "like", SVG.like, "喜欢", false),
+      makeActBtn(item, "dislike", SVG.dislike, "不喜欢", false),
+      makeActBtn(item, "fav", SVG.fav, "收藏", false),
+      makeActBtn(item, "comment", SVG.comment, "短评", false),
+    );
+    foot.appendChild(grp);
+
+    const linkUrl = safeUrl(item.url);
+    if (linkUrl && (item.channel !== "design" || !DS)) {
       const a = document.createElement("a");
       a.className = "src-link";
       a.href = linkUrl;
       a.target = "_blank";
       a.rel = "noopener";
-      a.textContent = "查看原文 ↗";
+      a.innerHTML = `查看原文 ${SVG.ext}`;
       a.onclick = () => { item._engaged = true; postSignal(item, "open"); };
-      body.appendChild(a);
+      foot.appendChild(a);
+    } else {
+      const hint = document.createElement("span");
+      hint.className = "foot-hint";
+      hint.textContent = (item.key_why && item.key_why.length) ? "命中 · " + item.key_why[0] : "上滑下一条";
+      foot.appendChild(hint);
     }
-
-    // Footer action bar
-    const foot = document.createElement("div");
-    foot.className = "card-foot";
-    const grp = document.createElement("div");
-    grp.className = "act-group";
-
-    const btnLike = makeActBtn("like", SVG_LIKE, "喜欢", st.vote === "like");
-    const btnDislike = makeActBtn("dislike", SVG_DISLIKE, "不喜欢", st.vote === "dislike");
-    const btnFav = makeActBtn("fav", SVG_FAV, "收藏", !!st.fav);
-    const btnCmt = makeActBtn("comment", SVG_CMT, "短评", !!st.comment);
-
-    function paintBtns() {
-      btnLike.setAttribute("aria-pressed", st.vote === "like" ? "true" : "false");
-      btnDislike.setAttribute("aria-pressed", st.vote === "dislike" ? "true" : "false");
-      btnFav.setAttribute("aria-pressed", st.fav ? "true" : "false");
-      btnCmt.setAttribute("aria-pressed", st.comment ? "true" : "false");
-    }
-
-    btnLike.onclick = () => {
-      if (st.vote === "like") {
-        st.vote = null; st.reasons = []; paintBtns(); postSignal(item, "unvote");
-      } else {
-        if (st.vote !== "like") st.reasons = [];
-        st.vote = "like"; paintBtns(); postSignal(item, "like"); showReasonToast(item, "like");
-      }
-    };
-    btnDislike.onclick = () => {
-      if (st.vote === "dislike") {
-        st.vote = null; st.reasons = []; paintBtns(); postSignal(item, "unvote");
-      } else {
-        if (st.vote !== "dislike") st.reasons = [];
-        st.vote = "dislike"; paintBtns(); postSignal(item, "dislike"); showReasonToast(item, "dislike");
-        // 丝滑切向下一张
-        setTimeout(() => goRelative(1), 220);
-      }
-    };
-    btnFav.onclick = () => {
-      st.fav = !st.fav; paintBtns(); postSignal(item, st.fav ? "fav" : "unfav");
-    };
-    btnCmt.onclick = () => openCommentSheet(item, paintBtns);
-
-    grp.append(btnLike, btnDislike, btnFav, btnCmt);
-    const hint = document.createElement("span");
-    hint.className = "foot-hint";
-    hint.textContent = (item.key_why && item.key_why.length) ? "命中偏好 · " + item.key_why[0] : "上滑下一条";
-    foot.append(grp, hint);
 
     card.append(head, body, foot);
-    sec.appendChild(card);
-    return sec;
-  }
-
-  function makeActBtn(act, svg, title, on) {
-    const b = document.createElement("button");
-    b.type = "button"; b.className = "act-btn"; b.dataset.act = act;
-    b.innerHTML = svg; b.title = title; b.setAttribute("aria-label", title);
-    b.setAttribute("aria-pressed", on ? "true" : "false");
-    return b;
-  }
-
-  function renderEmptySlide(allDone) {
-    const sec = document.createElement("section");
-    sec.className = "slide";
-    const card = document.createElement("article");
-    card.className = "card empty-card";
-    card.innerHTML = `<h2>${allDone ? "手头的新鲜料都刷完啦" : "暂时还没有新内容"}</h2>
-      <p>不用每天打卡，后台每天会自动收集囤料，你啥时候想看随时再来刷。</p>
-      <button class="cta-btn" type="button">逛逛高分历史遗珠</button>`;
-    card.querySelector(".cta-btn").onclick = () => {
-      includeSeen = true;
-      sec.remove();
-      fetchMore(true);
+    sec.onclick = e => {
+      if (e.target.closest("button,a,input,select,summary,video")) return;
+      if (!sec.classList.contains("is-cur")) {
+        scrollSlideToCenter(sec, "smooth");
+      }
     };
     sec.appendChild(card);
     return sec;
   }
 
-  function releaseSlideMedia(sec) {
-    if (DS) {
-      DS.releaseMedia(sec);
+  function updateMobileSlideCounts() {
+    const total = loadedItems.length;
+    feedEl.querySelectorAll("[data-slide-idx]").forEach(el => {
+      el.textContent = `${Number(el.dataset.slideIdx) + 1}/${total}`;
+    });
+  }
+
+  let mobileScrollRaf = 0;
+  let mobileSettleTimer = null;
+
+  // 以 CSS scroll-padding 为单一真源，避免安全区或分类条切换时 JS 与原生 snap 中心漂移
+  function mobileSnapInsets() {
+    const cs = getComputedStyle(feedEl);
+    const padTop = parseFloat(cs.scrollPaddingTop);
+    const padBottom = parseFloat(cs.scrollPaddingBottom);
+    const fallbackTop = document.body.classList.contains("has-cat-bar") ? 106 : 66;
+    return {
+      top: Number.isFinite(padTop) && padTop > 0 ? padTop : fallbackTop,
+      bottom: Number.isFinite(padBottom) && padBottom > 0 ? padBottom : 18,
+    };
+  }
+
+  function scrollSlideToCenter(sec, behavior = "smooth") {
+    if (!sec || isDesktop) return;
+    const { top: topInset, bottom: bottomInset } = mobileSnapInsets();
+    const snapCenterOffset = topInset + (feedEl.clientHeight - topInset - bottomInset) / 2;
+    const slideCenter = sec.offsetTop + sec.offsetHeight / 2;
+    const maxScroll = Math.max(0, feedEl.scrollHeight - feedEl.clientHeight);
+    const top = Math.max(0, Math.min(maxScroll, slideCenter - snapCenterOffset));
+    feedEl.scrollTo({ top, behavior });
+  }
+
+  function commitMobileSlide(sec) {
+    if (isDesktop || !sec || !feedEl.contains(sec)) return;
+    const id = sec.dataset.id;
+    if (!id) {
+      flushDwell(curSlideId);
+      curSlideId = null;
+      return;
+    }
+    setActiveItemForDwell(id);
+    const idx = loadedItems.findIndex(x => x.item_id === id);
+    if (idx >= 0) {
+      const dataSlides = feedEl.querySelectorAll(".slide[data-id]");
+      dataSlides.forEach((s, sIdx) => {
+        if (Math.abs(sIdx - idx) > 4) releaseContainerMedia(s, s.dataset.id, false);
+      });
+      if (loadedItems.length - idx <= 3 && hasMore) fetchMore();
+    }
+    restoreSlideMedia(sec, itemMap.get(id) || null);
+  }
+
+  // 按卡片中心到可见吸附区中心的几何距离判定焦点，并在贴顶/贴底时兜底首尾短卡
+  function syncActiveMobileSlide(immediateCommit = false) {
+    if (mobileScrollRaf) {
+      cancelAnimationFrame(mobileScrollRaf);
+      mobileScrollRaf = 0;
+    }
+    if (isDesktop) return;
+    const slides = [...feedEl.querySelectorAll(".slide")];
+    if (!slides.length) return;
+    const { top: topInset, bottom: bottomInset } = mobileSnapInsets();
+    const feedRect = feedEl.getBoundingClientRect();
+    const targetY = feedRect.top + topInset + (feedRect.height - topInset - bottomInset) / 2;
+    const firstRect = slides[0].getBoundingClientRect();
+    const lastRect = slides[slides.length - 1].getBoundingClientRect();
+    let best = null;
+    if (feedEl.scrollTop <= 2 && (firstRect.top + firstRect.height / 2) <= targetY) {
+      best = slides[0];
+    } else if (
+      feedEl.scrollTop + feedEl.clientHeight >= feedEl.scrollHeight - 2 &&
+      (lastRect.top + lastRect.height / 2) >= targetY
+    ) {
+      best = slides[slides.length - 1];
     } else {
-      const vid = sec.querySelector("video");
-      if (vid) {
-        try { vid.pause(); } catch (_) {}
-        if (vid.src && vid.src.startsWith("blob:")) {
-          try { URL.revokeObjectURL(vid.src); } catch (_) {}
-        }
-        if (vid.src) {
-          vid.removeAttribute("src");
-          try { vid.load(); } catch (_) {}
+      let bestDist = Infinity;
+      for (const s of slides) {
+        const r = s.getBoundingClientRect();
+        const dist = Math.abs((r.top + r.height / 2) - targetY);
+        if (dist < bestDist) {
+          bestDist = dist;
+          best = s;
         }
       }
     }
-    const item = sec.dataset.id ? itemMap.get(sec.dataset.id) : null;
-    if (item && item._blobUrl) {
-      try { URL.revokeObjectURL(item._blobUrl); } catch (_) {}
-      item._blobUrl = null;
+    slides.forEach(s => {
+      const isHit = s === best;
+      if (s.classList.contains("is-cur") !== isHit) {
+        s.classList.toggle("is-cur", isHit);
+        if (!isHit) s.querySelectorAll("video").forEach(v => { try { v.pause(); } catch (_) {} });
+      }
+    });
+    clearTimeout(mobileSettleTimer);
+    if (immediateCommit) {
+      commitMobileSlide(best);
+    } else if (!document.hidden) {
+      mobileSettleTimer = setTimeout(() => commitMobileSlide(best), 120);
     }
   }
 
-  const slideObserver = new IntersectionObserver(entries => {
-    entries.forEach(e => {
-      const sec = e.target;
-      const vid = sec.querySelector("video");
-      if (e.isIntersecting) {
-        const id = sec.dataset.id;
-        if (id && id !== curSlideId) {
-          flushDwell(curSlideId);
-          curSlideId = id;
-          curActiveMs = 0;
-          curResumedAt = document.hidden ? 0 : Date.now();
-          document.querySelectorAll(".slide.is-cur").forEach(x => x.classList.remove("is-cur"));
-          sec.classList.add("is-cur");
-        }
-        const idx = loadedItems.findIndex(x => x.item_id === id);
-        if (idx >= 0) {
-          const allSlides = feedEl.querySelectorAll(".slide[data-id]");
-          allSlides.forEach((s, sIdx) => {
-            if (Math.abs(sIdx - idx) > 4) releaseSlideMedia(s);
-          });
-        }
-        if (vid) {
-          if (DS) {
-            DS.activateVideo(vid, id ? itemMap.get(id) : null, () => sec.classList.contains("is-cur"));
-          } else {
-            if (!vid.src) {
-              const vSrc = safeUrl(vid.dataset.src, true);
-              if (vSrc) vid.src = vSrc;
-            }
-            vid.play().catch(() => {});
-          }
-        }
-        if (idx >= 0 && loadedItems.length - idx <= 3 && hasMore) fetchMore();
-      } else if (vid) {
-        vid.pause();
+  function scheduleMobileSync() {
+    if (isDesktop || mobileScrollRaf) return;
+    mobileScrollRaf = requestAnimationFrame(() => syncActiveMobileSlide(false));
+  }
+
+  feedEl.addEventListener("scroll", scheduleMobileSync, { passive: true });
+  feedEl.addEventListener("scrollend", () => syncActiveMobileSlide(true), { passive: true });
+  window.addEventListener("resize", () => { if (!isDesktop) scheduleMobileSync(); }, { passive: true });
+
+  /* ---- 桌面端双栏构建与局部切换 ---- */
+  function ensureDesktopShell() {
+    if (splitListEl && splitInspectorEl && feedEl.contains(splitListEl)) return;
+    feedEl.innerHTML = "";
+    const layout = document.createElement("div");
+    layout.className = "split-layout";
+    splitListEl = document.createElement("section");
+    splitListEl.className = "split-list";
+    splitListEl.setAttribute("aria-label", "信息流列表");
+    listFooterEl = document.createElement("div");
+    listFooterEl.className = "list-footer";
+    splitListEl.appendChild(listFooterEl);
+
+    splitInspectorEl = document.createElement("aside");
+    splitInspectorEl.className = "inspector";
+    splitInspectorEl.setAttribute("aria-label", "条目详情");
+
+    layout.append(splitListEl, splitInspectorEl);
+    feedEl.appendChild(layout);
+
+    if (listSentinelObserver) listSentinelObserver.disconnect();
+    listSentinelObserver = new IntersectionObserver(entries => {
+      if (isDesktop && entries.some(e => e.isIntersecting) && hasMore && !loading) {
+        fetchMore();
       }
-    });
-  }, { root: feedEl, threshold: 0.65 });
+    }, { root: null, rootMargin: "320px 0px" });
+    listSentinelObserver.observe(listFooterEl);
+  }
+
+  function renderDesktopRow(item) {
+    const isDesign = item.channel === "design";
+    const row = document.createElement("article");
+    row.className = "row-card" +
+      (item.item_id === curSlideId ? " is-selected" : "") +
+      ((item.state || {}).vote === "dislike" ? " is-dismissed" : "");
+    if (item.item_id === curSlideId) row.setAttribute("aria-current", "true");
+    row.dataset.id = item.item_id;
+    row.dataset.itemId = item.item_id;
+    row.tabIndex = 0;
+
+    const cleanSum = isDesign && DS && item.summary ? DS.cleanSummary(item.summary, item.title) : (item.summary || "");
+    const metrics = extractMetrics(item);
+    const dims = extractScoreDims(item);
+    const tags = extractDisplayTags(item, 2);
+    const hasMedia = extractNewsMedia(item).length > 0;
+    const topicLabel = item.topic && item.topic.toLowerCase() !== String(item.source || "").toLowerCase() ? item.topic : "";
+
+    let footLeftHtml = "";
+    if (metrics.length) {
+      footLeftHtml = renderMetricsHtml(metrics, true);
+    } else if (topicLabel || dims.length) {
+      const parts = [];
+      if (topicLabel) parts.push(esc(topicLabel));
+      if (dims.length) parts.push(`${esc(dims[0].label)} ${dims[0].val.toFixed(1)}`);
+      footLeftHtml = `<span class="num">${parts.join(" · ")}</span>`;
+    } else if (tags.length) {
+      footLeftHtml = `<span>${tags.map(t => "#" + esc(t)).join("  ")}</span>`;
+    }
+    const cueHtml = isDesign
+      ? `<span class="row-cue">${SVG.play}可交互</span>`
+      : (hasMedia ? `<span class="row-cue">${SVG.img}含附图</span>` : "");
+
+    row.innerHTML = renderMetaHtml(item, { compact: true, showCraft: false }) +
+      `<h3 class="row-card-title">${esc(item.title)}</h3>` +
+      (cleanSum ? `<p class="row-card-sum">${esc(cleanSum)}</p>` : "") +
+      `<div class="row-card-foot"><div class="row-foot-left">${footLeftHtml}${cueHtml}</div></div>`;
+
+    const quick = document.createElement("div");
+    quick.className = "row-quick-acts";
+    quick.append(
+      makeActBtn(item, "like", SVG.like, "喜欢", false),
+      makeActBtn(item, "dislike", SVG.dislike, "不喜欢", false),
+      makeActBtn(item, "fav", SVG.fav, "收藏", false),
+    );
+    row.querySelector(".row-card-foot").appendChild(quick);
+
+    const onPick = () => selectDesktopItem(item.item_id, true);
+    row.onclick = e => {
+      if (e.target.closest("button,a,input")) return;
+      onPick();
+    };
+    row.onkeydown = e => {
+      if (e.key === "Enter" || e.key === " ") { e.preventDefault(); onPick(); }
+    };
+    return row;
+  }
+
+  function selectDesktopItem(id, animate = true) {
+    if (!isDesktop || !splitInspectorEl) return;
+    const item = itemMap.get(id);
+    if (!item) return;
+    const changed = splitInspectorEl.dataset.itemId !== id;
+    setActiveItemForDwell(id);
+    if (splitListEl) {
+      splitListEl.querySelectorAll(".row-card").forEach(el => {
+        const isSel = el.dataset.id === id;
+        el.classList.toggle("is-selected", isSel);
+        if (isSel) el.setAttribute("aria-current", "true");
+        else el.removeAttribute("aria-current");
+      });
+    }
+    if (!changed && splitInspectorEl.children.length) {
+      updateDesktopCounter();
+      return;
+    }
+    const prevInspected = splitInspectorEl.dataset.itemId;
+    if (prevInspected) releaseContainerMedia(splitInspectorEl, prevInspected, true);
+    splitInspectorEl.innerHTML = "";
+    splitInspectorEl.dataset.itemId = id;
+
+    const idx = loadedItems.findIndex(x => x.item_id === id);
+    const head = document.createElement("div");
+    head.className = "inspector-head";
+    head.innerHTML = renderMetaHtml(item, { compact: false, showCraft: true }) +
+      `<span class="slide-count" id="inspector-count">${idx + 1} / ${loadedItems.length}</span>`;
+
+    const body = document.createElement("div");
+    body.className = "inspector-body" + (animate ? " swap-in" : "");
+    populateDetailBody(body, item, true);
+
+    const foot = document.createElement("div");
+    foot.className = "inspector-foot";
+    const grp = document.createElement("div");
+    grp.className = "act-group";
+    grp.append(
+      makeActBtn(item, "like", SVG.like, "喜欢", true),
+      makeActBtn(item, "dislike", SVG.dislike, "少推", true),
+      makeActBtn(item, "fav", SVG.fav, "收藏", true),
+      makeActBtn(item, "comment", SVG.comment, "短评", false),
+    );
+    const right = document.createElement("div");
+    right.className = "inspector-foot-right";
+    const linkUrl = safeUrl(item.url);
+    if (linkUrl) {
+      const dom = extractDomain(linkUrl);
+      const a = document.createElement("a");
+      a.className = "src-link";
+      a.href = linkUrl;
+      a.target = "_blank";
+      a.rel = "noopener";
+      a.innerHTML = `${dom ? `<span class="ext-domain">在 ${esc(dom)} </span>` : ""}查看原文 ${SVG.ext}`;
+      a.onclick = () => { item._engaged = true; postSignal(item, "open"); };
+      right.appendChild(a);
+    }
+    const nav = document.createElement("div");
+    nav.className = "inspector-nav";
+    const btnPrev = document.createElement("button");
+    btnPrev.type = "button";
+    btnPrev.className = "act-btn icon-only";
+    btnPrev.id = "btn-insp-prev";
+    btnPrev.title = "上一条 (k)";
+    btnPrev.setAttribute("aria-label", "上一条");
+    btnPrev.innerHTML = SVG.up;
+    btnPrev.disabled = idx <= 0;
+    btnPrev.onclick = () => goRelative(-1);
+    const btnNext = document.createElement("button");
+    btnNext.type = "button";
+    btnNext.className = "act-btn icon-only";
+    btnNext.id = "btn-insp-next";
+    btnNext.title = "下一条 (j)";
+    btnNext.setAttribute("aria-label", "下一条");
+    btnNext.innerHTML = SVG.down;
+    btnNext.disabled = idx >= loadedItems.length - 1;
+    btnNext.onclick = () => goRelative(1);
+    nav.append(btnPrev, btnNext);
+    right.appendChild(nav);
+    foot.append(grp, right);
+
+    splitInspectorEl.append(head, body, foot);
+    const vid = splitInspectorEl.querySelector(".design-stage video");
+    if (vid && !document.hidden) {
+      if (DS) {
+        DS.activateVideo(vid, item, () => !document.hidden && splitInspectorEl && splitInspectorEl.dataset.itemId === id);
+      } else {
+        if (!vid.src && vid.dataset.src) {
+          const vSrc = safeUrl(vid.dataset.src, true);
+          if (vSrc) vid.src = vSrc;
+        }
+        vid.play().catch(() => {});
+      }
+    }
+    if (idx >= 0 && loadedItems.length - idx <= 3 && hasMore) fetchMore();
+  }
+
+  function updateDesktopCounter() {
+    if (!isDesktop || !splitInspectorEl) return;
+    const idx = loadedItems.findIndex(x => x.item_id === curSlideId);
+    const cnt = document.getElementById("inspector-count");
+    if (cnt && idx >= 0) cnt.textContent = `${idx + 1} / ${loadedItems.length}`;
+    const bp = document.getElementById("btn-insp-prev");
+    const bn = document.getElementById("btn-insp-next");
+    if (bp) bp.disabled = idx <= 0;
+    if (bn) bn.disabled = idx >= loadedItems.length - 1;
+  }
+
+  function renderDesktopListFooter() {
+    if (!listFooterEl) return;
+    listFooterEl.innerHTML = "";
+    if (loading && loadedItems.length) {
+      listFooterEl.textContent = "正在加载更多…";
+      return;
+    }
+    if (lastErrorMsg && loadedItems.length) {
+      const tip = document.createElement("span");
+      tip.textContent = lastErrorMsg;
+      const btn = document.createElement("button");
+      btn.type = "button";
+      btn.className = "load-more-btn";
+      btn.textContent = "重试加载";
+      btn.onclick = () => fetchMore(true);
+      listFooterEl.append(tip, btn);
+      return;
+    }
+    if (hasMore && loadedItems.length) {
+      const btn = document.createElement("button");
+      btn.type = "button";
+      btn.className = "load-more-btn";
+      btn.textContent = "加载更多";
+      btn.onclick = () => fetchMore();
+      listFooterEl.appendChild(btn);
+      return;
+    }
+    if (!hasMore && loadedItems.length) {
+      const tip = document.createElement("span");
+      tip.textContent = includeSeen ? "全部内容（含历史遗珠）都刷完啦" : "手头的新鲜料都刷完啦";
+      listFooterEl.appendChild(tip);
+      if (!includeSeen) {
+        const btn = document.createElement("button");
+        btn.type = "button";
+        btn.className = "load-more-btn";
+        btn.textContent = "逛逛高分历史遗珠";
+        btn.onclick = () => {
+          includeSeen = true;
+          hasMore = true;
+          renderDesktopListFooter();
+          fetchMore(true);
+        };
+        listFooterEl.appendChild(btn);
+      }
+    }
+  }
+
+  function renderEmptyState(allDone) {
+    const exhausted = includeSeen && !hasMore;
+    const heading = exhausted
+      ? (allDone ? "全部内容都刷完啦" : "该频道暂无历史内容")
+      : (allDone ? "手头的新鲜料都刷完啦" : "暂时还没有新内容");
+    const desc = exhausted
+      ? "连历史遗珠也已经看完，后台后续囤入新料会自动出现在这里。"
+      : "不用每天打卡，后台每天会自动收集囤料，你啥时候想看随时再来刷。";
+    const box = document.createElement("article");
+    box.className = (isDesktop ? "" : "card ") + "empty-panel empty-card";
+    box.innerHTML = `<h2>${heading}</h2><p>${desc}</p>${exhausted ? "" : '<button class="cta-btn" type="button">逛逛高分历史遗珠</button>'}`;
+    const cta = box.querySelector(".cta-btn");
+    if (cta) {
+      cta.onclick = () => {
+        includeSeen = true;
+        hasMore = true;
+        fetchMore(true);
+      };
+    }
+    if (isDesktop) {
+      feedEl.innerHTML = "";
+      splitListEl = null;
+      splitInspectorEl = null;
+      listFooterEl = null;
+      box.style.maxWidth = "520px";
+      box.style.margin = "48px auto";
+      feedEl.appendChild(box);
+    } else if (!feedEl.querySelector(".empty-card")) {
+      const sec = document.createElement("section");
+      sec.className = allDone ? "slide" : "slide is-cur";
+      sec.onclick = e => {
+        if (e.target.closest("button,a")) return;
+        if (!sec.classList.contains("is-cur")) scrollSlideToCenter(sec, "smooth");
+      };
+      sec.appendChild(box);
+      feedEl.appendChild(sec);
+    }
+  }
+
+  function renderErrorState(msg) {
+    lastErrorMsg = msg || "暂时连不上服务，请检查网络后重试。";
+    if (loadedItems.length) {
+      if (isDesktop) {
+        renderDesktopListFooter();
+      } else {
+        feedEl.querySelector(".retry-card")?.closest(".slide")?.remove();
+        const box = document.createElement("article");
+        box.className = "card empty-panel retry-card";
+        box.innerHTML = `<h2>加载更多失败</h2><p>${esc(lastErrorMsg)}</p><button class="cta-btn" type="button">重试加载</button>`;
+        box.querySelector(".cta-btn").onclick = () => {
+          box.closest(".slide")?.remove();
+          fetchMore(true);
+        };
+        const sec = document.createElement("section");
+        sec.className = "slide";
+        sec.onclick = e => {
+          if (e.target.closest("button,a")) return;
+          if (!sec.classList.contains("is-cur")) scrollSlideToCenter(sec, "smooth");
+        };
+        sec.appendChild(box);
+        feedEl.appendChild(sec);
+      }
+      return;
+    }
+    const box = document.createElement("article");
+    box.className = (isDesktop ? "" : "card ") + "empty-panel";
+    box.innerHTML = `<h2>加载信息流失败</h2>
+      <p>${esc(lastErrorMsg)}</p>
+      <button class="cta-btn" type="button">重新加载</button>`;
+    box.querySelector(".cta-btn").onclick = () => fetchMore(true);
+    feedEl.innerHTML = "";
+    splitListEl = null;
+    splitInspectorEl = null;
+    listFooterEl = null;
+    if (isDesktop) {
+      box.style.maxWidth = "520px";
+      box.style.margin = "48px auto";
+      feedEl.appendChild(box);
+    } else {
+      const sec = document.createElement("section");
+      sec.className = "slide is-cur";
+      sec.appendChild(box);
+      feedEl.appendChild(sec);
+    }
+  }
+
+  function renderLoadingSkeleton() {
+    if (loadedItems.length) return;
+    if (isDesktop) {
+      feedEl.innerHTML = `<div class="split-layout">
+        <div class="skel-wrap">${[0, 1, 2, 3].map(() => `<div class="skel-card"><div class="skel-line" style="width:36%"></div><div class="skel-line" style="width:82%;height:16px"></div><div class="skel-line" style="width:68%"></div></div>`).join("")}</div>
+        <div class="skel-card" style="min-height:300px;padding:24px"><div class="skel-line" style="width:32%"></div><div class="skel-line" style="width:74%;height:22px"></div><div class="skel-line" style="width:94%"></div><div class="skel-line" style="width:86%"></div><div class="skel-line" style="width:52%;height:34px;border-radius:10px"></div></div>
+      </div>`;
+    } else {
+      feedEl.innerHTML = `<section class="slide is-cur"><div class="card skel-card" style="padding:20px;gap:12px"><div class="skel-line" style="width:38%"></div><div class="skel-line" style="width:80%;height:20px"></div><div class="skel-line" style="width:95%"></div><div class="skel-line" style="width:78%"></div><div class="skel-line" style="width:60%;height:34px;border-radius:10px"></div></div></section>`;
+    }
+  }
+
+  function cleanupRenderedViews() {
+    if (mobileScrollRaf) {
+      cancelAnimationFrame(mobileScrollRaf);
+      mobileScrollRaf = 0;
+    }
+    clearTimeout(mobileSettleTimer);
+    if (listSentinelObserver) {
+      listSentinelObserver.disconnect();
+      listSentinelObserver = null;
+    }
+    if (splitInspectorEl && splitInspectorEl.dataset.itemId) {
+      releaseContainerMedia(splitInspectorEl, splitInspectorEl.dataset.itemId, true);
+    }
+    feedEl.querySelectorAll(".slide[data-id]").forEach(s => releaseContainerMedia(s, s.dataset.id, true));
+    splitListEl = null;
+    splitInspectorEl = null;
+    listFooterEl = null;
+    renderedCount = 0;
+    feedEl.innerHTML = "";
+  }
+
+  function flushAppendedItems(skipMobileCenter = false) {
+    if (!loadedItems.length) {
+      if (!loading) {
+        if (lastErrorMsg) renderErrorState(lastErrorMsg);
+        else renderEmptyState(false);
+      }
+      return;
+    }
+    const existingPlaceholder = feedEl.querySelector(".skel-wrap, .skel-card, .empty-panel:not(.empty-card)");
+    if (existingPlaceholder) feedEl.innerHTML = "";
+    const addedCount = loadedItems.length - renderedCount;
+    if (isDesktop) {
+      ensureDesktopShell();
+      const frag = document.createDocumentFragment();
+      for (let i = renderedCount; i < loadedItems.length; i++) {
+        frag.appendChild(renderDesktopRow(loadedItems[i]));
+      }
+      splitListEl.insertBefore(frag, listFooterEl);
+      renderedCount = loadedItems.length;
+      if (!curSlideId || !itemMap.has(curSlideId)) {
+        selectDesktopItem(loadedItems[0].item_id, false);
+      } else if (!splitInspectorEl.children.length) {
+        selectDesktopItem(curSlideId, false);
+      } else {
+        updateDesktopCounter();
+      }
+      renderDesktopListFooter();
+      if (addedCount > 0 && hasMore && listSentinelObserver && listFooterEl) {
+        listSentinelObserver.unobserve(listFooterEl);
+        listSentinelObserver.observe(listFooterEl);
+      }
+    } else {
+      const wasEmpty = renderedCount === 0;
+      feedEl.querySelectorAll(".slide:not([data-id])").forEach(el => el.remove());
+      const frag = document.createDocumentFragment();
+      for (let i = renderedCount; i < loadedItems.length; i++) {
+        frag.appendChild(renderMobileSlide(loadedItems[i], i));
+      }
+      feedEl.appendChild(frag);
+      renderedCount = loadedItems.length;
+      updateMobileSlideCounts();
+      if (lastErrorMsg) renderErrorState(lastErrorMsg);
+      else if (!hasMore) renderEmptyState(true);
+      if (!skipMobileCenter) {
+        if (wasEmpty && loadedItems.length) {
+          const targetId = curSlideId && itemMap.has(curSlideId) ? curSlideId : loadedItems[0].item_id;
+          const targetEl = feedEl.querySelector(`.slide[data-id="${CSS.escape(targetId)}"]`);
+          requestAnimationFrame(() => {
+            if (targetEl) scrollSlideToCenter(targetEl, "auto");
+            syncActiveMobileSlide(true);
+          });
+        } else {
+          requestAnimationFrame(() => syncActiveMobileSlide(false));
+        }
+      }
+    }
+  }
+
+  function rebuildForViewport(wasDesktop) {
+    // 移动端跨断点时优先取当前居中视觉卡，避免 120ms 防抖窗口内回退到上一张
+    const mobileCurId = !wasDesktop ? feedEl.querySelector(".slide.is-cur")?.dataset.id : null;
+    const keepId = (mobileCurId && itemMap.has(mobileCurId)) ? mobileCurId : curSlideId;
+    if (keepId && keepId !== curSlideId) curSlideId = keepId;
+    cleanupRenderedViews();
+    if (isDesktop) feedEl.scrollTop = 0;
+    else window.scrollTo({ top: 0 });
+    if (!loadedItems.length) {
+      if (loading) renderLoadingSkeleton();
+      else if (lastErrorMsg) renderErrorState(lastErrorMsg);
+      else renderEmptyState(false);
+      return;
+    }
+    flushAppendedItems(!isDesktop);
+    const targetId = keepId && itemMap.has(keepId) ? keepId : loadedItems[0].item_id;
+    if (isDesktop) {
+      selectDesktopItem(targetId, false);
+      const row = splitListEl?.querySelector(`.row-card[data-id="${CSS.escape(targetId)}"]`);
+      if (row) row.scrollIntoView({ block: "nearest" });
+    } else {
+      const sec = feedEl.querySelector(`.slide[data-id="${CSS.escape(targetId)}"]`);
+      requestAnimationFrame(() => {
+        if (sec) scrollSlideToCenter(sec, "auto");
+        syncActiveMobileSlide(true);
+      });
+    }
+  }
 
   async function fetchMore(force = false) {
     if (!force && (loading || !hasMore)) return;
@@ -997,6 +2263,10 @@ body[data-motion="spring-pop"] .slide.is-cur .card{animation:m-pop .44s var(--ea
     const ac = typeof AbortController !== "undefined" ? new AbortController() : null;
     feedAbort = ac;
     loading = true;
+    lastErrorMsg = "";
+    if (!loadedItems.length) renderLoadingSkeleton();
+    else if (isDesktop) renderDesktopListFooter();
+    else feedEl.querySelector(".retry-card")?.closest(".slide")?.remove();
     try {
       let excl = "";
       for (const k of itemMap.keys()) {
@@ -1007,7 +2277,11 @@ body[data-motion="spring-pop"] .slide.is-cur .card{animation:m-pop .44s var(--ea
       const catQ = currentChannel === "design" && currentDesignCategory !== "all" ? `&category=${encodeURIComponent(currentDesignCategory)}` : "";
       const url = `${API_BASE}/api/feed?channel=${encodeURIComponent(currentChannel)}${catQ}&limit=8&exclude=${encodeURIComponent(excl)}&include_seen=${includeSeen ? "1" : "0"}`;
       const r = await fetch(url, ac ? { signal: ac.signal } : undefined);
-      if (seq !== feedSeq || !r.ok) return;
+      if (seq !== feedSeq) return;
+      if (!r.ok) {
+        renderErrorState(`服务返回 HTTP ${r.status}，请稍后重试。`);
+        return;
+      }
       const d = await r.json();
       if (seq !== feedSeq) return;
       const items = d.items || [];
@@ -1016,74 +2290,119 @@ body[data-motion="spring-pop"] .slide.is-cur .card{animation:m-pop .44s var(--ea
         if (itemMap.has(it.item_id)) return;
         itemMap.set(it.item_id, it);
         loadedItems.push(it);
-        const s = renderSlide(it);
-        feedEl.appendChild(s);
-        slideObserver.observe(s);
       });
-      if (!loadedItems.length || (!items.length && !hasMore)) {
-        if (!feedEl.querySelector(".empty-card")) {
-          const es = renderEmptySlide(loadedItems.length > 0);
-          feedEl.appendChild(es);
-        }
-      }
+      loading = false;
+      if (!loadedItems.length) renderEmptyState(false);
+      else flushAppendedItems();
     } catch (err) {
       if (err && err.name === "AbortError") return;
+      if (seq === feedSeq) renderErrorState("暂时连不上接口，请确认服务在线后重试。");
     } finally {
       if (seq === feedSeq) {
         loading = false;
         if (feedAbort === ac) feedAbort = null;
+        if (isDesktop && loadedItems.length) renderDesktopListFooter();
       }
     }
   }
 
+  function renderCategoryBar() {
+    if (!DS || !catBarIn) return;
+    const show = currentChannel === "design";
+    catBar.classList.toggle("open", show);
+    document.body.classList.toggle("has-cat-bar", show);
+    catBarIn.innerHTML = "";
+    if (!show) return;
+    [["all", "全部"], ...DS.CATEGORY_ORDER.map(c => [c, DS.categoryLabel(c, true)])].forEach(([key, label]) => {
+      const b = document.createElement("button");
+      b.type = "button";
+      b.className = "cat-chip";
+      b.textContent = label;
+      b.setAttribute("aria-pressed", currentDesignCategory === key ? "true" : "false");
+      b.onclick = () => {
+        if (currentDesignCategory === key) return;
+        currentDesignCategory = key;
+        resetFeed("design");
+      };
+      catBarIn.appendChild(b);
+    });
+  }
+
   function resetFeed(ch) {
     flushDwell(curSlideId);
-    curSlideId = null; curActiveMs = 0; curResumedAt = 0;
-    slideObserver.disconnect();
-    feedEl.querySelectorAll(".slide").forEach(releaseSlideMedia);
+    curSlideId = null;
+    curActiveMs = 0;
+    curResumedAt = 0;
+    cleanupRenderedViews();
     currentChannel = ch;
     renderCategoryBar();
     loadedItems = [];
     itemMap.clear();
     hasMore = true;
     includeSeen = false;
-    feedEl.innerHTML = "";
+    lastErrorMsg = "";
+    feedEl.scrollTop = 0;
+    if (isDesktop) window.scrollTo({ top: 0 });
     fetchMore(true);
   }
 
-  function goRelative(delta) {
+  function goRelative(delta, moveFocus = false) {
+    if (isDesktop) {
+      if (!loadedItems.length) return;
+      let idx = loadedItems.findIndex(x => x.item_id === curSlideId);
+      if (idx < 0) idx = 0;
+      const next = loadedItems[Math.max(0, Math.min(loadedItems.length - 1, idx + delta))];
+      if (!next) return;
+      selectDesktopItem(next.item_id, next.item_id !== curSlideId);
+      const row = splitListEl?.querySelector(`.row-card[data-id="${CSS.escape(next.item_id)}"]`);
+      if (row) {
+        row.scrollIntoView({ block: "nearest", behavior: "smooth" });
+        if (moveFocus) row.focus({ preventScroll: true });
+      }
+      return;
+    }
     const slides = [...feedEl.querySelectorAll(".slide")];
     if (!slides.length) return;
     let idx = slides.findIndex(s => s.classList.contains("is-cur"));
     if (idx < 0) idx = 0;
     const next = slides[Math.max(0, Math.min(slides.length - 1, idx + delta))];
-    if (next) next.scrollIntoView({ behavior: "smooth" });
+    if (next) scrollSlideToCenter(next, "smooth");
   }
 
   function openSheet(title, buildFn, extraHtml = "") {
+    lastFocusBeforeSheet = document.activeElement instanceof HTMLElement ? document.activeElement : null;
     sheetTitle.textContent = title;
     if (sheetExtra) sheetExtra.innerHTML = extraHtml;
     sheetBody.innerHTML = "";
     buildFn(sheetBody);
     sheetMask.classList.add("open");
+    if (sheetClose) sheetClose.focus({ preventScroll: true });
   }
-  document.getElementById("sheet-close").onclick = () => sheetMask.classList.remove("open");
-  sheetMask.onclick = e => { if (e.target === sheetMask) sheetMask.classList.remove("open"); };
+  function closeSheet() {
+    sheetMask.classList.remove("open");
+    if (lastFocusBeforeSheet && lastFocusBeforeSheet.isConnected) {
+      lastFocusBeforeSheet.focus({ preventScroll: true });
+    }
+    lastFocusBeforeSheet = null;
+  }
+  if (sheetClose) sheetClose.onclick = closeSheet;
+  sheetMask.onclick = e => { if (e.target === sheetMask) closeSheet(); };
 
-  function openCommentSheet(item, paintBtns) {
+  function openCommentSheet(item, onSaved) {
     openSheet("写一句短评", box => {
       box.innerHTML = `<p style="font-size:13px;color:var(--muted)">${esc(item.title)}</p>
         <div class="cmt-box"><input type="text" maxlength="200" placeholder="为什么喜欢或不喜欢？（可选）"><button type="button">发送</button></div>`;
       const inp = box.querySelector("input");
       const btn = box.querySelector("button");
+      if (item.state && item.state.comment) inp.value = item.state.comment;
       const send = () => {
         const note = inp.value.trim().slice(0, 200);
         if (!note) return;
         item.state = item.state || {};
         item.state.comment = note;
-        paintBtns();
+        onSaved();
         postSignal(item, "comment", { note, vote: item.state.vote || null });
-        sheetMask.classList.remove("open");
+        closeSheet();
       };
       btn.onclick = send;
       inp.onkeydown = e => { if (e.key === "Enter") send(); };
@@ -1093,7 +2412,7 @@ body[data-motion="spring-pop"] .slide.is-cur .card{animation:m-pop .44s var(--ea
 
   document.getElementById("btn-theme").onclick = () => {
     openSheet("本周主题皮肤", box => {
-      if (!activeThemes.length) { box.innerHTML = "<p>暂无主题列表</p>"; return; }
+      if (!activeThemes.length) { box.innerHTML = "<p style='color:var(--muted)'>暂无主题列表</p>"; return; }
       activeThemes.forEach(th => {
         const btn = document.createElement("button");
         btn.type = "button";
@@ -1112,11 +2431,13 @@ body[data-motion="spring-pop"] .slide.is-cur .card{animation:m-pop .44s var(--ea
     });
   };
 
-  document.getElementById("btn-favs").onclick = async () => {
+  document.getElementById("btn-favs").onclick = () => {
     const extBtn = `<a class="vault-link-btn" href="/vault.html">设计收藏馆 ${DS ? DS.icon("external", 13) : "↗"}</a>`;
     openSheet("我的收藏", box => {
       const tabs = document.createElement("div");
       tabs.className = "fav-tabs";
+      tabs.setAttribute("role", "tablist");
+      tabs.setAttribute("aria-label", "收藏频道筛选");
       const listBox = document.createElement("div");
       let activeCh = currentChannel === "design" ? "design" : "all";
       let favSeq = 0;
@@ -1157,7 +2478,10 @@ body[data-motion="spring-pop"] .slide.is-cur .card{animation:m-pop .44s var(--ea
       };
       [["all", "全部"], ["design", "设计"], ["news", "资讯"], ["blog", "博客"]].forEach(([k, lb]) => {
         const b = document.createElement("button");
-        b.type = "button"; b.dataset.fch = k; b.textContent = lb;
+        b.type = "button";
+        b.setAttribute("role", "tab");
+        b.dataset.fch = k;
+        b.textContent = lb;
         b.onclick = () => loadFavCh(k);
         tabs.appendChild(b);
       });
@@ -1178,24 +2502,49 @@ body[data-motion="spring-pop"] .slide.is-cur .card{animation:m-pop .44s var(--ea
     };
   });
 
+  const onBreakpointChange = e => {
+    if (e.matches === isDesktop) return;
+    const wasDesktop = isDesktop;
+    isDesktop = e.matches;
+    rebuildForViewport(wasDesktop);
+  };
+  if (DESKTOP_MQL.addEventListener) DESKTOP_MQL.addEventListener("change", onBreakpointChange);
+  else DESKTOP_MQL.addListener(onBreakpointChange);
+
   window.addEventListener("keydown", e => {
     if (e.key === "Escape") {
       if (zoomMask && zoomMask.classList.contains("open")) { closeZoom(); return; }
-      if (sheetMask.classList.contains("open")) { sheetMask.classList.remove("open"); return; }
+      if (sheetMask.classList.contains("open")) { closeSheet(); return; }
+      toastEl.classList.remove("show");
+      return;
     }
-    if ((zoomMask && zoomMask.classList.contains("open")) || sheetMask.classList.contains("open") || ["INPUT", "TEXTAREA"].includes(document.activeElement?.tagName)) return;
-    if (e.key === "ArrowDown" || e.key === "j") { e.preventDefault(); goRelative(1); }
-    else if (e.key === "ArrowUp" || e.key === "k") { e.preventDefault(); goRelative(-1); }
+    if ((zoomMask && zoomMask.classList.contains("open")) || sheetMask.classList.contains("open") || ["INPUT", "TEXTAREA", "SELECT"].includes(document.activeElement?.tagName)) return;
+    if (e.metaKey || e.ctrlKey || e.altKey) return;
+    const key = e.key.length === 1 ? e.key.toLowerCase() : e.key;
+    const inspBody = document.activeElement instanceof Element ? document.activeElement.closest(".inspector-body") : null;
+    const inspScrollable = !!(inspBody && inspBody.scrollHeight > inspBody.clientHeight + 2);
+    if (key === "j" || (key === "ArrowDown" && !inspScrollable)) { e.preventDefault(); goRelative(1, true); }
+    else if (key === "k" || (key === "ArrowUp" && !inspScrollable)) { e.preventDefault(); goRelative(-1, true); }
     else if (curSlideId) {
-      const curSec = feedEl.querySelector(`.slide[data-id="${CSS.escape(curSlideId)}"]`);
-      if (!curSec) return;
-      if (e.key === "l") curSec.querySelector('[data-act="like"]')?.click();
-      else if (e.key === "x") curSec.querySelector('[data-act="dislike"]')?.click();
-      else if (e.key === "s") curSec.querySelector('[data-act="fav"]')?.click();
+      const curItem = itemMap.get(curSlideId);
+      if (!curItem) return;
+      if (key === "l") handleAction(curItem, "like");
+      else if (key === "x") handleAction(curItem, "dislike");
+      else if (key === "s") handleAction(curItem, "fav");
+      else if (key === "c") { e.preventDefault(); handleAction(curItem, "comment"); }
+      else if (key === "o") {
+        const u = safeUrl(curItem.url);
+        if (u) {
+          curItem._engaged = true;
+          postSignal(curItem, "open");
+          window.open(u, "_blank", "noopener");
+        }
+      }
     }
   });
 
   window.addEventListener("message", e => {
+    if (e.origin !== "null") return;
     if (!e.data || e.data.type !== "engaged" || !e.data.id || !e.source) return;
     const item = itemMap.get(e.data.id);
     if (!item) return;
@@ -1211,6 +2560,12 @@ body[data-motion="spring-pop"] .slide.is-cur .card{animation:m-pop .44s var(--ea
 
   document.addEventListener("visibilitychange", () => {
     if (document.hidden) {
+      if (mobileScrollRaf) {
+        cancelAnimationFrame(mobileScrollRaf);
+        mobileScrollRaf = 0;
+      }
+      clearTimeout(mobileSettleTimer);
+      feedEl.querySelectorAll("video").forEach(v => { try { v.pause(); } catch (_) {} });
       if (curResumedAt) {
         curActiveMs += Math.max(0, Date.now() - curResumedAt);
         curResumedAt = 0;
@@ -1221,8 +2576,27 @@ body[data-motion="spring-pop"] .slide.is-cur .card{animation:m-pop .44s var(--ea
   });
 
   window.addEventListener("pagehide", () => {
+    if (mobileScrollRaf) {
+      cancelAnimationFrame(mobileScrollRaf);
+      mobileScrollRaf = 0;
+    }
+    clearTimeout(mobileSettleTimer);
     flushDwell(curSlideId);
     curSlideId = null;
+  });
+
+  window.addEventListener("pageshow", e => {
+    if (!e.persisted) return;
+    if (isDesktop) {
+      const id = splitInspectorEl?.dataset.itemId;
+      if (id && itemMap.has(id)) {
+        curSlideId = id;
+        curActiveMs = 0;
+        curResumedAt = document.hidden ? 0 : Date.now();
+      }
+    } else {
+      syncActiveMobileSlide(true);
+    }
   });
 
   loadThemes();

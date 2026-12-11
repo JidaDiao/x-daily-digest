@@ -569,6 +569,164 @@ _DESIGN_TOP_KEYS = (
     "default_view", "palette", "type_scale", "stage_bg", "demo_scale", "design_width",
     "craft_meta", "fidelity", "enriched_by",
 )
+_NEWS_METRIC_KEYS = (
+    "stars", "stars_today", "points", "comments", "likes", "reposts",
+    "replies", "upvotes", "bookmarks", "views", "read_min", "word_count",
+)
+_NEWS_TOP_KEYS = (
+    "metrics", "site", "also", "quote", "bullets", "discuss",
+    "via", "image", "preview_img", "media",
+)
+_HTTP_URL_RE = re.compile(r"^https?://[^\s\x00-\x1f\x7f]+$", re.I)
+
+
+def _positive_metric_num(v):
+    if isinstance(v, bool) or not isinstance(v, (int, float)):
+        return None
+    if isinstance(v, int):
+        return v if 0 < v <= 10**15 else None
+    if not math.isfinite(v) or v <= 0 or v > 1e15:
+        return None
+    return int(v) if v.is_integer() else round(v, 1)
+
+
+def _strip_nonfinite(obj):
+    if isinstance(obj, float):
+        return obj if math.isfinite(obj) else None
+    if isinstance(obj, dict):
+        return {k: _strip_nonfinite(v) for k, v in obj.items()}
+    if isinstance(obj, list):
+        return [_strip_nonfinite(v) for v in obj]
+    return obj
+
+
+def _clean_http_url(val, limit: int = 500) -> str | None:
+    if not isinstance(val, str):
+        return None
+    s = val.strip()
+    if not s or len(s) > limit or not _HTTP_URL_RE.match(s):
+        return None
+    return s
+
+
+def _normalize_news_payload(it: dict, raw_payload: dict) -> dict:
+    """统一规整资讯/博客 payload（层级、数值有限性、URL 协议与长度边界）。"""
+    p = dict(raw_payload)
+    raw_m = p.get("metrics")
+    src_m = raw_m if isinstance(raw_m, dict) else {}
+    metrics: dict = {}
+    for mk in _NEWS_METRIC_KEYS:
+        val = _positive_metric_num(src_m.get(mk))
+        if val is None:
+            top_v = p.get(mk)
+            if top_v is None:
+                top_v = it.get(mk)
+            if mk == "reposts" and _positive_metric_num(top_v) is None:
+                rt = src_m.get("retweets")
+                top_v = rt if _positive_metric_num(rt) is not None else it.get("retweets")
+            val = _positive_metric_num(top_v)
+        if val is not None:
+            metrics[mk] = val
+        p.pop(mk, None)
+    lang_raw = src_m.get("language") if isinstance(src_m.get("language"), str) else (
+        p.get("language") if isinstance(p.get("language"), str) else it.get("language")
+    )
+    p.pop("language", None)
+    if isinstance(lang_raw, str) and lang_raw.strip():
+        metrics["language"] = lang_raw.strip()[:40]
+    if metrics:
+        p["metrics"] = metrics
+    else:
+        p.pop("metrics", None)
+
+    for tk, lim in (("via", 60), ("site", 120), ("quote", 600)):
+        raw_v = p.get(tk) if tk in p else it.get(tk)
+        if isinstance(raw_v, str) and raw_v.strip():
+            p[tk] = raw_v.strip()[:lim]
+        else:
+            p.pop(tk, None)
+
+    raw_disc = p.get("discuss") if "discuss" in p else it.get("discuss")
+    disc = _clean_http_url(raw_disc, 500)
+    if disc:
+        p["discuss"] = disc
+    else:
+        p.pop("discuss", None)
+
+    raw_bullets = p.get("bullets") if "bullets" in p else it.get("bullets")
+    if isinstance(raw_bullets, list):
+        bullets = [b.strip()[:300] for b in raw_bullets if isinstance(b, str) and b.strip()][:6]
+        if bullets:
+            p["bullets"] = bullets
+        else:
+            p.pop("bullets", None)
+    else:
+        p.pop("bullets", None)
+
+    raw_also = p.get("also") if "also" in p else it.get("also")
+    if isinstance(raw_also, list):
+        cleaned_also = []
+        for a in raw_also:
+            if not isinstance(a, dict):
+                continue
+            entry: dict[str, str] = {}
+            for k in ("source", "title", "label"):
+                v = a.get(k)
+                if isinstance(v, str) and v.strip():
+                    entry[k] = v.strip()[:240]
+            u = _clean_http_url(a.get("url"), 500)
+            if u:
+                entry["url"] = u
+            if entry.get("url") or entry.get("title") or entry.get("label"):
+                cleaned_also.append(entry)
+            if len(cleaned_also) >= 6:
+                break
+        if cleaned_also:
+            p["also"] = cleaned_also
+        else:
+            p.pop("also", None)
+    else:
+        p.pop("also", None)
+
+    raw_media = p.get("media") if "media" in p else it.get("media")
+    if isinstance(raw_media, list):
+        cleaned_media = []
+        for m in raw_media:
+            if isinstance(m, str):
+                u = _clean_http_url(m, 600)
+                if u:
+                    cleaned_media.append(u)
+            elif isinstance(m, dict):
+                u = _clean_http_url(m.get("src") or m.get("url"), 600)
+                if not u:
+                    continue
+                item_m: dict[str, str] = {"src": u}
+                poster = _clean_http_url(m.get("poster"), 600)
+                if poster:
+                    item_m["poster"] = poster
+                for k in ("alt", "kind", "type"):
+                    v = m.get(k)
+                    if isinstance(v, str) and v.strip():
+                        item_m[k] = v.strip()[:140]
+                cleaned_media.append(item_m)
+            if len(cleaned_media) >= 4:
+                break
+        if cleaned_media:
+            p["media"] = cleaned_media
+        else:
+            p.pop("media", None)
+    else:
+        p.pop("media", None)
+
+    for ik in ("image", "preview_img"):
+        raw_img = p.get(ik) if ik in p else it.get(ik)
+        img_u = _clean_http_url(raw_img, 600)
+        if img_u:
+            p[ik] = img_u
+        else:
+            p.pop(ik, None)
+
+    return _strip_nonfinite(p)
 
 
 def _normalize_and_assess_design(it: dict, payload: dict, title: str, summary: str, tags: list[str]) -> tuple[dict, str | None, list[str]]:
@@ -692,9 +850,9 @@ def ingest_feed_items(c, items: list[dict], commit: bool = True, strict_design: 
             ms = {}
 
         # 检查是否同 item_id 已存在（或同 url_norm 且新条目带 Muse 语义分时原地升级）
-        ex_id = c.execute("SELECT item_id FROM feed_items WHERE item_id=?", (iid,)).fetchone()
+        ex_id = c.execute("SELECT item_id, payload FROM feed_items WHERE item_id=?", (iid,)).fetchone()
         if not ex_id and unorm:
-            ex_url = c.execute("SELECT item_id, muse_scores FROM feed_items WHERE url_norm=? LIMIT 1", (unorm,)).fetchone()
+            ex_url = c.execute("SELECT item_id, muse_scores, payload FROM feed_items WHERE url_norm=? LIMIT 1", (unorm,)).fetchone()
             if ex_url:
                 try:
                     old_ms = json.loads(ex_url["muse_scores"] or "{}")
@@ -717,12 +875,8 @@ def ingest_feed_items(c, items: list[dict], commit: bool = True, strict_design: 
 
         tags = _tags(it.get("tags"))
         entities = _tags(it.get("entities"))
-        payload = it.get("payload") or {}
-        if not payload:
-            # 从顶层兼容抽取设计/资讯附加载荷
-            for pk in (*_DESIGN_TOP_KEYS, "metrics", "site", "also"):
-                if pk in it and it[pk] is not None:
-                    payload[pk] = it[pk]
+        raw_payload = it.get("payload")
+        payload = dict(raw_payload) if isinstance(raw_payload, dict) else {}
 
         raw_bs = it.get("base_score") if it.get("base_score") is not None else (it.get("score", {}).get("total") if isinstance(it.get("score"), dict) else 50.0)
         bs_val = _safe_float(raw_bs)
@@ -732,13 +886,34 @@ def ingest_feed_items(c, items: list[dict], commit: bool = True, strict_design: 
 
         summary_val = _s(it.get("summary") or it.get("summary_zh") or it.get("why"), 2000)
         if channel == "design":
+            for pk in _DESIGN_TOP_KEYS:
+                if pk not in payload and it.get(pk) is not None:
+                    payload[pk] = it[pk]
             payload, dfid, dissues = _normalize_and_assess_design(it, payload, title, summary_val or "", tags)
+            payload = _strip_nonfinite(payload)
             if dissues:
                 stats["warnings"].append({"item_id": iid, "fidelity": dfid, "issues": dissues})
             if strict_design and dfid == "sketch" and not _payload_has_media(payload):
                 stats["filtered"] += 1
                 stats["reasons"]["design_sketch_rejected"] = stats["reasons"].get("design_sketch_rejected", 0) + 1
                 continue
+        else:
+            payload = _normalize_news_payload(it, payload)
+            if ex_id:
+                try:
+                    old_payload = json.loads(ex_id["payload"] or "{}")
+                except Exception:
+                    old_payload = {}
+                if isinstance(old_payload, dict) and old_payload:
+                    old_metrics = old_payload.get("metrics") if isinstance(old_payload.get("metrics"), dict) else None
+                    new_metrics = payload.get("metrics") if isinstance(payload.get("metrics"), dict) else None
+                    merged = {**old_payload, **payload}
+                    if old_metrics and new_metrics:
+                        merged["metrics"] = {**old_metrics, **new_metrics}
+                    elif old_metrics and "metrics" not in payload:
+                        merged["metrics"] = dict(old_metrics)
+                    payload = _strip_nonfinite(merged)
+        ms = _strip_nonfinite(ms)
         c.execute(
             """INSERT INTO feed_items(
               item_id,channel,source,kind,focus,title,summary,url,url_norm,author,topic,
@@ -761,7 +936,8 @@ def ingest_feed_items(c, items: list[dict], commit: bool = True, strict_design: 
                 url or None, unorm or None, _s(it.get("author") or it.get("handle"), 120),
                 _s(it.get("topic"), 80), json.dumps(tags, ensure_ascii=False),
                 json.dumps(entities, ensure_ascii=False), cluster, base_score,
-                json.dumps(ms, ensure_ascii=False), json.dumps(payload, ensure_ascii=False),
+                json.dumps(ms, ensure_ascii=False, allow_nan=False),
+                json.dumps(payload, ensure_ascii=False, allow_nan=False),
                 pub_at, t, dt, "active",
             ),
         )
