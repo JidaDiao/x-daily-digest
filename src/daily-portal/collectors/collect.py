@@ -17,6 +17,7 @@ import datetime
 import glob
 import html
 import json
+import math
 import os
 import re
 import sys
@@ -199,7 +200,7 @@ def gh_trending():
         out.append(it(
             "github", "trending/" + repo, repo, "https://github.com/" + repo, desc,
             [lang_s], repo.split("/")[0],
-            stars_today=int(st.group(1).replace(",", "")) if st else 0, via="trending",
+            language=lang_s, stars_today=int(st.group(1).replace(",", "")) if st else 0, via="trending",
         ))
     return out
 
@@ -219,7 +220,7 @@ def gh_search():
         out.append(it(
             "github", "new/" + name, name, r["html_url"], desc,
             [r.get("language") or ""] + r.get("topics", [])[:6],
-            r["owner"]["login"], stars=r["stargazers_count"], via="search-new",
+            r["owner"]["login"], language=r.get("language") or "", stars=r["stargazers_count"], via="search-new",
             published_at=r.get("created_at"),
         ))
     return out
@@ -598,6 +599,14 @@ def blog(debug: bool = False):
                 if fetched:
                     twhy = twhy + ["fulltext"]
                 kw = {"via": "rss", "site": name, "think_score": ts, "think_why": twhy}
+                plain_body = clean(body, 60000)
+                if fetched or len(plain_body) >= BLOG_FETCH_MIN:
+                    cjk_n = len(re.findall(r"[\u4e00-\u9fff]", plain_body))
+                    latin_n = len(re.findall(r"[A-Za-z0-9_]+", plain_body))
+                    wc = cjk_n + latin_n
+                    if wc >= 80:
+                        kw["word_count"] = wc
+                        kw["read_min"] = max(1, round(cjk_n / 400.0 + latin_n / 220.0))
                 if dt:
                     kw["published_at"] = dt.isoformat()
                 elif pub:
@@ -769,6 +778,79 @@ def _select(by_src: dict, rec: dict, total: int) -> list[dict]:
     return picked
 
 
+def _positive_metric_num(v):
+    if isinstance(v, bool) or not isinstance(v, (int, float)):
+        return None
+    if isinstance(v, int):
+        return v if 0 < v <= 10**15 else None
+    if not math.isfinite(v) or v <= 0 or v > 1e15:
+        return None
+    return int(v) if v.is_integer() else round(v, 1)
+
+
+def _build_feed_payload(i: dict) -> dict:
+    """透传来源原生热度指标与延伸信息，供信息流卡片按需渲染（纯文无图时不造占位）。"""
+    raw_p = i.get("payload")
+    payload = dict(raw_p) if isinstance(raw_p, dict) else {}
+    raw_m = payload.get("metrics")
+    src_m = raw_m if isinstance(raw_m, dict) else {}
+    metrics = {}
+    for mk in ("stars", "stars_today", "points", "comments", "likes", "reposts", "replies", "upvotes", "bookmarks", "views", "read_min", "word_count"):
+        val = _positive_metric_num(src_m.get(mk))
+        if val is None:
+            v = i.get(mk)
+            if mk == "reposts" and _positive_metric_num(v) is None:
+                rt = src_m.get("retweets")
+                v = rt if _positive_metric_num(rt) is not None else i.get("retweets")
+            val = _positive_metric_num(v)
+        if val is not None:
+            metrics[mk] = val
+    lang_raw = src_m.get("language") if isinstance(src_m.get("language"), str) else i.get("language")
+    if isinstance(lang_raw, str) and lang_raw.strip():
+        metrics["language"] = lang_raw.strip()[:40]
+    if metrics:
+        payload["metrics"] = metrics
+    else:
+        payload.pop("metrics", None)
+    for tk, lim in (("via", 60), ("site", 120), ("discuss", 500), ("quote", 600)):
+        val = payload.get(tk) if tk in payload else i.get(tk)
+        if isinstance(val, str) and val.strip():
+            payload[tk] = val.strip()[:lim]
+        else:
+            payload.pop(tk, None)
+    for lk in ("bullets", "media"):
+        val = payload.get(lk) if lk in payload else i.get(lk)
+        if isinstance(val, list) and val:
+            payload[lk] = val[:6]
+        else:
+            payload.pop(lk, None)
+    raw_also = payload.get("also") if "also" in payload else i.get("also")
+    if isinstance(raw_also, list):
+        cleaned_also = []
+        for a in raw_also:
+            if not isinstance(a, dict):
+                continue
+            entry = {}
+            for k in ("source", "title", "label"):
+                v = a.get(k)
+                if isinstance(v, str) and v.strip():
+                    entry[k] = v.strip()[:240]
+            u = a.get("url")
+            if isinstance(u, str) and u.strip() and len(u.strip()) <= 500 and u.strip().lower().startswith(("http://", "https://")):
+                entry["url"] = u.strip()
+            if entry.get("url") or entry.get("title") or entry.get("label"):
+                cleaned_also.append(entry)
+            if len(cleaned_also) >= 6:
+                break
+        if cleaned_also:
+            payload["also"] = cleaned_also
+        else:
+            payload.pop("also", None)
+    else:
+        payload.pop("also", None)
+    return payload
+
+
 def to_feed_items(items: list[dict], date: str) -> list[dict]:
     """转换成持久内容池 feed_items 载荷（供 fallback 直接入库或给 Muse 加工）。"""
     out = []
@@ -787,7 +869,7 @@ def to_feed_items(items: list[dict], date: str) -> list[dict]:
                 raw_id = f"gh:repo/{m.group(1)}"
             elif raw_id.startswith(("github:trending/", "github:new/")):
                 raw_id = "gh:repo/" + raw_id.split("/", 1)[1]
-        out.append({
+        row = {
             "item_id": re.sub(r"[^A-Za-z0-9._:/@#+-]", "-", raw_id)[:200],
             "channel": ch,
             "source": src,
@@ -800,7 +882,11 @@ def to_feed_items(items: list[dict], date: str) -> list[dict]:
             "base_score": round(min(92.0, base), 2),
             "published_at": i.get("published_at"),
             "date": date,
-        })
+        }
+        payload = _build_feed_payload(i)
+        if payload:
+            row["payload"] = payload
+        out.append(row)
     return out
 
 

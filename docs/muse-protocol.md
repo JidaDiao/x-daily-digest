@@ -74,12 +74,22 @@ Content-Type: application/json
         "slop_risk": 1.0,
         "fit_reason": "一手排障复盘 + 可直接避免流量被刷"
       },
+      "payload": {
+        "metrics": {"likes": 940, "reposts": 276, "replies": 84},
+        "quote": "原文关键摘录（可选）",
+        "bullets": ["核心要点 1（可选，长推/博客建议 2–3 条）"],
+        "discuss": "https://news.ycombinator.com/item?id=...（可选）",
+        "also": [{"source": "hn", "title": "同事件讨论", "url": "https://..."}],
+        "media": [{"src": "https://...", "alt": "仅原帖真带图时提供"}]
+      },
       "published_at": "2026-12-08T09:10:00+08:00",
       "date": "2026-12-08"
     }
   ]
 }
 ```
+
+> `news` / `blog` 的 `payload` 所有子字段均可选，前端有则展示、纯文字无图绝不渲染空白占位；`collect.py` 与 `score.py` 会自动透传 GitHub `stars` / `stars_today` / `language`、HN `points` / `comments` / `discuss`、博客 `word_count` / `read_min` 与去重合并后的 `also`。
 
 ### 第 3 步：设计灵感 v5（每日固定 10 条，多品类 + 原站实拍优先 + 双模型保真）
 

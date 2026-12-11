@@ -191,6 +191,209 @@ class ScoreAndCollectTests(unittest.TestCase):
         # 确认 key_factor 只在 score.total 乘过一次（与 det_total * key_factor 一致）
         self.assertAlmostEqual(b_pick["score"]["total"], round(b_pick["score"]["det_total"] * b_pick["key_factor"], 2), places=1)
 
+    def test_news_payload_passthrough_across_collect_score_and_prefs(self):
+        feed_rows = collect.to_feed_items([
+            {
+                "source": "github",
+                "id": "github:new/org/cli",
+                "title": "org/cli",
+                "url": "https://github.com/org/cli",
+                "summary": "fast cli",
+                "author": "org",
+                "language": "TypeScript",
+                "stars": 4280,
+                "stars_today": 0,
+                "tags": ["TypeScript"],
+            },
+            {
+                "source": "hn",
+                "id": "hn:999",
+                "title": "Show HN: SQLite benchmark",
+                "url": "https://example.com/sqlite",
+                "summary": "120k qps",
+                "author": "kylec",
+                "points": 312,
+                "comments": 148,
+                "discuss": "https://news.ycombinator.com/item?id=999",
+            },
+            {
+                "source": "x",
+                "id": "x:plain",
+                "title": "plain note",
+                "url": "https://x.com/u/status/1",
+                "summary": "short",
+            },
+        ], "2026-12-11")
+        self.assertEqual(feed_rows[0]["payload"]["metrics"], {"stars": 4280, "language": "TypeScript"})
+        self.assertEqual(feed_rows[1]["payload"]["metrics"], {"points": 312, "comments": 148})
+        self.assertEqual(feed_rows[1]["payload"]["discuss"], "https://news.ycombinator.com/item?id=999")
+        self.assertNotIn("payload", feed_rows[2])
+
+        row = score._serialize_row({
+            "id": "x:42",
+            "source": "x",
+            "title": "API credits retroactive",
+            "url": "https://x.com/OfficialLoganK/status/42",
+            "summary": "可直接补领",
+            "likes": 1800,
+            "retweets": 342,
+            "replies": 129,
+            "quote": "Retroactive for active plans.",
+            "bullets": ["Pro/Ultra 均含", "Studio 内领取"],
+            "also": [{"source": "hn", "title": "HN thread", "url": "https://news.ycombinator.com/item?id=42"}],
+            "score": {"total": 82.0},
+        }, rank=1)
+        payloads = score.to_feed_payload({"date": "2026-12-11", "selected": [row], "blog_pick": []})
+        p = payloads[0]["payload"]
+        self.assertEqual(p["metrics"], {"likes": 1800, "reposts": 342, "replies": 129})
+        self.assertEqual(p["quote"], "Retroactive for active plans.")
+        self.assertEqual(len(p["bullets"]), 2)
+        self.assertEqual(p["also"][0]["url"], "https://news.ycombinator.com/item?id=42")
+
+        # 部分 payload 与顶层扩展字段并存时，ingest_feed_items 不应丢弃顶层字段
+        c = prefs.connect(self.db_path)
+        try:
+            prefs.ingest_feed_items(c, [{
+                "item_id": "x:merge-test",
+                "channel": "news",
+                "source": "x",
+                "title": "merge check",
+                "summary": "body",
+                "url": "https://x.com/u/status/99",
+                "payload": {"metrics": {"likes": 50}},
+                "quote": "top-level quote",
+                "discuss": "https://news.ycombinator.com/item?id=99",
+                "date": "2026-12-11",
+            }])
+            stored = json.loads(c.execute("SELECT payload FROM feed_items WHERE item_id='x:merge-test'").fetchone()[0])
+            self.assertEqual(stored["metrics"]["likes"], 50)
+            self.assertEqual(stored["quote"], "top-level quote")
+            self.assertEqual(stored["discuss"], "https://news.ycombinator.com/item?id=99")
+
+            # 冲突更新与 url_norm 升级传入部分 payload 时，保留既有 metrics 与 discuss/site
+            prefs.ingest_feed_items(c, [{
+                "item_id": "gh:repo/org/merge",
+                "channel": "news",
+                "source": "github",
+                "title": "org/merge",
+                "summary": "raw",
+                "url": "https://github.com/org/merge",
+                "payload": {"metrics": {"stars": 500, "language": "Python"}, "discuss": "https://news.ycombinator.com/item?id=1", "site": "GitHub"},
+                "date": "2026-12-11",
+            }])
+            prefs.ingest_feed_items(c, [{
+                "item_id": "muse:org-merge",
+                "channel": "news",
+                "source": "github",
+                "title": "org/merge 中文标题",
+                "summary": "rewritten",
+                "url": "https://github.com/org/merge?utm_source=test",
+                "muse_scores": {"info_gap": 8.5, "fit_reason": "实用"},
+                "payload": {"metrics": {"stars_today": 120}, "quote": "new quote"},
+                "date": "2026-12-11",
+            }])
+            upgraded = json.loads(c.execute("SELECT payload FROM feed_items WHERE item_id='gh:repo/org/merge'").fetchone()[0])
+            self.assertEqual(upgraded["metrics"], {"stars": 500, "language": "Python", "stars_today": 120})
+            self.assertEqual(upgraded["discuss"], "https://news.ycombinator.com/item?id=1")
+            self.assertEqual(upgraded["site"], "GitHub")
+            self.assertEqual(upgraded["quote"], "new quote")
+
+            # 顶层 language / read_min / word_count / stars 应规整写入 payload.metrics 而非根级
+            prefs.ingest_feed_items(c, [{
+                "item_id": "blog:top-metrics",
+                "channel": "blog",
+                "source": "blog",
+                "title": "essay",
+                "summary": "deep dive",
+                "url": "https://example.com/essay",
+                "language": "English",
+                "read_min": 7,
+                "word_count": 1540,
+                "stars": 88,
+                "date": "2026-12-11",
+            }])
+            bm = json.loads(c.execute("SELECT payload FROM feed_items WHERE item_id='blog:top-metrics'").fetchone()[0])
+            self.assertEqual(bm["metrics"], {"language": "English", "read_min": 7, "word_count": 1540, "stars": 88})
+            for root_k in ("language", "read_min", "word_count", "stars"):
+                self.assertNotIn(root_k, bm)
+
+            # 非有限浮点与超大整数在 collect / score / prefs 三层均被剔除且可 allow_nan=False 序列化
+            dirty = {
+                "source": "x",
+                "id": "x:nonfinite",
+                "title": "dirty numbers",
+                "url": "https://x.com/u/status/777",
+                "summary": "body",
+                "likes": float("inf"),
+                "reposts": float("nan"),
+                "retweets": 120,
+                "views": 10**400,
+                "payload": {"metrics": {"points": float("inf"), "comments": float("nan")}},
+            }
+            c_clean = collect.to_feed_items([dirty], "2026-12-11")[0]
+            self.assertEqual(c_clean["payload"]["metrics"], {"reposts": 120})
+            json.dumps(c_clean, allow_nan=False)
+
+            long_url = "https://example.com/articles/" + "a" * 280
+            s_clean = score._extract_news_payload({
+                **dirty,
+                "also": [
+                    {"source": "hn", "title": "  ", "url": "javascript:alert(1)"},
+                    {"source": "hn", "title": "long valid", "url": long_url},
+                ],
+            })
+            self.assertEqual(s_clean["metrics"], {"reposts": 120})
+            self.assertEqual(s_clean["also"][0]["url"], long_url)
+            json.dumps(s_clean, allow_nan=False)
+
+            s_drop_also = score._extract_news_payload({
+                "payload": {"also": [{"title": "   ", "url": "ftp://bad.example"}]}
+            })
+            self.assertNotIn("also", s_drop_also)
+
+            prefs.ingest_feed_items(c, [{**dirty, "item_id": "x:nonfinite", "channel": "news", "date": "2026-12-11"}])
+            raw_p = c.execute("SELECT payload FROM feed_items WHERE item_id='x:nonfinite'").fetchone()[0]
+            parsed_p = json.loads(raw_p)
+            self.assertEqual(parsed_p["metrics"], {"reposts": 120})
+            json.dumps(parsed_p, allow_nan=False)
+        finally:
+            c.close()
+
+    def test_collect_blog_skips_read_time_for_short_rss_excerpt(self):
+        pub_str = datetime.datetime.now(datetime.timezone.utc).strftime("%a, %d %b %Y %H:%M:%S GMT")
+        short_rss = (
+            '<?xml version="1.0"?><rss version="2.0"><channel><title>Ex</title><item>'
+            '<title>Agent architecture postmortem lessons</title>'
+            '<link>https://exblog.dev/p1</link>'
+            '<description>' + ("agent latency cache benchmark debugging lesson " * 10) + '</description>'
+            f'<pubDate>{pub_str}</pubDate>'
+            '</item></channel></rss>'
+        )
+        feeds = [{"id": "ex", "name": "Ex", "rss": "https://exblog.dev/feed", "topics": ["ai"]}]
+        with mock.patch.object(collect, "_blog_feeds", return_value=feeds), \
+             mock.patch.object(collect, "_load_feed_cache", return_value={}), \
+             mock.patch.object(collect, "_save_feed_cache"), \
+             mock.patch.object(collect, "get_cached", return_value=(short_rss, False)), \
+             mock.patch.object(collect, "_article_text", return_value=""), \
+             mock.patch.object(collect, "blog_relevance_ok", return_value=(True, "ok")), \
+             mock.patch.object(collect, "_blog_seen", return_value=set()):
+            picks = collect.blog()
+        self.assertEqual(len(picks), 1)
+        self.assertNotIn("word_count", picks[0])
+        self.assertNotIn("read_min", picks[0])
+
+        full_body = "agent latency cache benchmark debugging lesson " * 80
+        with mock.patch.object(collect, "_blog_feeds", return_value=feeds), \
+             mock.patch.object(collect, "_load_feed_cache", return_value={}), \
+             mock.patch.object(collect, "_save_feed_cache"), \
+             mock.patch.object(collect, "get_cached", return_value=(short_rss, False)), \
+             mock.patch.object(collect, "_article_text", return_value=full_body), \
+             mock.patch.object(collect, "blog_relevance_ok", return_value=(True, "ok")), \
+             mock.patch.object(collect, "_blog_seen", return_value=set()):
+            full_picks = collect.blog()
+        self.assertEqual(full_picks[0]["word_count"], 480)
+        self.assertEqual(full_picks[0]["read_min"], 2)
+
 
 if __name__ == "__main__":
     unittest.main()
