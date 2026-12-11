@@ -200,5 +200,14 @@ curl -s -H "Authorization: Bearer $DAILY_API_TOKEN" 'https://daily.jidadiao.fun/
 | `POST /api/design/usage` | 只读 | 记录 Agent 采纳日志至 `design_usage_log` |
 | `GET /api/design/elements/unenriched` | 完整 | 拉取待补标或待原子拆解的 `favorite` / `avoid` 队列 |
 | `POST /api/design/elements` | 完整 | 手工/录屏收藏直写（可选附 1–4 个 `atoms`），异步入队向量化 |
-| `POST /api/design/elements/enrich` | 完整 | 批量写回语义标注、`retrieval_queries` 与 1–4 个 `atoms`，异步入队向量化 |
+| `POST /api/design/elements/enrich` | 完整 | 批量写回语义标注、`retrieval_queries` 与 1–4 个 `atoms`（`source`: `muse\|grok\|dual\|manual`），异步入队向量化 |
 | `POST /api/design/reindex-embed` | 完整 | 触发增量/全量异步向量补算（`sync: true` 可同步执行） |
+| `POST /api/design/media` | 完整 | 上传设计原站截图/短录屏（raw binary，≤5MB，`?date=&key=&ext=`，魔数校验），返回 `/api/vault/media-file/...` |
+| `GET /api/vault/summary` | 同源守卫 | 收藏馆总览分布、手动审美红线与脱敏双模型概况（`/api/design/*` 仍严格保持 401 Bearer 隔离） |
+| `GET /api/vault/items` | 同源守卫 | 收藏馆真分页查询（`status`/`granularity`/`platform`/`category`/`surface_tone`/`motion_level`/`has_code`/`has_media`/`q`/`sort`/`limit`/`offset`），媒体附短期 HMAC 签名 |
+| `GET /api/vault/items/<id>` | 同源守卫 | 获取单条设计完整规格（含 `demo_html`、联表展示字段、`craft_meta`、父子/配套原子与签名媒体） |
+| `GET /api/vault/media/<id>/<idx>` & `/api/vault/media-file/<date>/<file>` | 同源或 HMAC 签名 | 返回受目录隔离校验的设计媒体，支持 `Range` 字节流（`206 Partial Content`）与 `?part=poster` |
+| `GET /api/collab/status` | 完整 | 返回 Grok 熔断态、当日预算、待补审数与近 N 天双模型胜率/`poor_repro` 对比 |
+| `POST /api/collab/provider/<name>/report` | 完整 | 上报调用成功/失败并推进熔断器（支持 `action: "reset"\|"configure"`） |
+| `GET / POST /api/collab/jobs` | 完整 | 创建/路由或按 `date`/`task_type`/`stage`/`assignee`/`needs_grok_backfill` 查询双模型协作任务 |
+| `GET /api/collab/jobs/<id>` & `POST .../submit` | 完整 | 查询（支持 `?blind_for=muse\|grok` 盲评脱敏）与提交阶段产物/中途原子降级/确定性加权定稿 |

@@ -1,5 +1,7 @@
 # Muse & Grok 协同协议（DiaoDaily Feed v2.0）
 
+> **v5 双模型升级（2026-12-12 起）**：设计灵感拆解重构、Design Vault 语义补标、资讯/博客复核与每周主题皮肤已升级为 **Muse × Grok Bot 双模型协同 + Grok 额度熔断自动降级至强化版 `muse_only`**，完整状态机、`/api/collab/*` 端点、熔断矩阵与提示词契约见 [dual-llm-protocol.md](dual-llm-protocol.md)。
+
 自 **v2.0（2026-12-10）** 起，系统升级为「**后台静默囤料 + 抖音式全屏信息流 + 每周设计主题皮肤**」：
 - 彻底取消每日打卡、日历三环与周六副业精选；
 - 本仓库与 VPS 侧**零 LLM Key / 零 LLM Token 消耗**；
@@ -79,15 +81,15 @@ Content-Type: application/json
 }
 ```
 
-### 第 3 步：设计灵感 2.0（每日固定 10 条，Web/macOS Live Demo + App Mobbin）
+### 第 3 步：设计灵感 v5（每日固定 10 条，多品类 + 原站实拍优先 + 双模型保真）
 
 参考 `src/design/sources.yaml` 与 `python3 src/design/tools/fetch_pool.py --date DATE`：
-- **每日固定 10 条**，`kind` 支持 `Web`、`macOS`、`App`，**具体各品类条数不做硬限制**（当天哪类惊艳就多上哪类）；
-- 仍保持 `focus` 覆盖：`交互 ≥ 4`、`界面 ≥ 3`（`兼具 ≤ 2`），且至少 1 条以卡片/标签/图标视觉为主；
-- 优先检查用户个人 **Mobbin Collections**（`mobbin list_collections` / `get_collection_contents`），再结合多源设计站（Godly / 60fps / Design Spells / Refero / macOS 原生应用等），遵守 30 天冷却；
-- `Web` 和 `macOS` 生成可交互 Live Demo（支持 `knobs` 与可复制 `code`）；`App` 使用 Mobbin 原图或外置压缩 `.mp4`（不内联 base64）；
+- **每日固定 10 条**，`kind` 支持 `Web`、`macOS`、`App`（各平台配额自由），**至少覆盖 5 个不同 `category`**（8 大标准类：`motion` / `interaction` / `card` / `color_surface` / `typography` / `layout` / `navigation` / `component`），单个 `category ≤ 3` 条；
+- 优先先用 `python3 src/design/tools/inspect_site.py URL OUT_DIR` 取样原站截图/短录屏、`dom_excerpt.html` 与 `tokens.json`，并通过 `POST /api/design/media?date=DATE&key=KEY&ext=EXT` 上传至 VPS；
+- `Web` 和 `macOS` 支持 `presentation`: `media`（原站高清实拍/录屏）、`hybrid`（实拍 + 高保真双模型复刻，带 `render_diff.py` 验真）与 `demo`（含结构化 `palette` / `type_scale` 或高保真交互组件），**禁止凭记忆提交无 `<style>` 单行线框、畸形字符串 `knobs` 或单行伪代码 `code`**；
+- 按 [dual-llm-protocol.md](dual-llm-protocol.md) 走 `/api/collab/jobs`（`dual_bakeoff` / `dual_critic` / `dual_review`，Grok 没 token 时自动降级 `muse_only` 并锁死有实拍条目的 `default_view="media"`）；
+- `POST /api/feed/ingest` 推荐携带 `"strict_design": true` 启用草图拒收门禁；同时关注 `preference-brief` 中的 `design_quality_issues`（`poor_repro` 待返工清单）、`design_category_recent` 与 `collab_scorecard`。
 - 若同步产出静态页：运行 `python3 src/design/build.py DATE --export-feed /tmp/design-feed.json --check`，然后将 `/tmp/design-feed.json` POST 到 `/api/feed/ingest`。
-- 可选在 `<!--meta ...-->` 中直接附带 Design Vault 语义字段，便于 Agent 按功能检索：`category`（8 大类之一）、`patterns`、`use_cases`、`aesthetic`、`motion_level`（`none|subtle|expressive`）、`surface_tone`（`light|dark|dual|any`）、`design_principle`、`retrieval_queries`（3–5 条去品牌中英任务问句）及 `adapt_notes` / `avoid_when` / `atoms`（1–4 个按设计思路拆解的原子件）。
 
 ### 第 3.5 步：Design Vault 按需语义补标与原子拆解（解耦调用方）
 
@@ -133,4 +135,5 @@ Content-Type: application/json
 校验规则（服务端自动把关）：
 - `elements` 近 4 周内不能重复，且禁止使用已回避或低分元素；
 - `--bg` 色相与上一周相差 ≥ 30°（或一中性一有色）；
+- `--fg` 与 `--bg`、`--surface`（6 位 hex）的 WCAG 对比度须 ≥ 4.5:1；
 - 严禁修改主骨架布局定位，保证手机端滑屏手感恒定不变。

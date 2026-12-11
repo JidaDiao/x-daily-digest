@@ -1,10 +1,9 @@
-> **硬规则 v4（2026-12-10 起生效，设计灵感 2.0）**
-> 1. 每期固定 **10 条**，支持 `Web` / `macOS` 可交互 Live Demo 与 `App` Mobbin 原图/原视频，**具体各品类条数不做限制**（30 天站点冷却，见 `sources.yaml` & `design-history.json`）。
-> 2. 每条在 meta 里写 `focus`：`交互` / `界面` / `兼具`（v4 兼具最多 2 条）。**交互 ≥ 4、界面 ≥ 3**（兼具两边都算），至少 1 条以卡片/图标/标签颜值为主。
-> 3. 质量优先：不够 10 条不凑。用 `python3 build.py <date> --allow-short` 并写明 `short_reason`。
-> 4. `Web` 与 `macOS` 为代码 live demo（macOS 可复用 template.html 的 `.mac-win`/`.mac-glass`/`.mac-popover`）；`App` 放 Mobbin 原图或外置压缩 `.mp4`（`data-src="assets/<date>/..."`，向后兼容旧 `.mp4.b64`），`muted loop playsinline preload="metadata"`。
-> 5. 运行 `python3 build.py <date> --export-feed /tmp/design-feed.json --check` 做 390/360 检查并导出信息流载荷写入 `/api/feed/ingest`。
-> 6. 历史日期（`< 2026-11-01` 4 条、`< 2026-12-10` 8 条）按旧规则兼容重建。
+> **硬规则 v5（2026-12-12 起生效；`< 2026-12-12` 沿用旧规则）**
+> 1. 每期固定 **10 条**，`Web` / `macOS` / `App` 配额自由，**至少覆盖 5 个不同 `category`**（8 大类：`motion` / `interaction` / `card` / `color_surface` / `typography` / `layout` / `navigation` / `component`），单 `category ≤ 3` 条（见 `sources.yaml` & `tools/fetch_pool.py`）。
+> 2. 每条写 `focus`：`交互` / `界面` / `兼具`（兼具 ≤ 2 条），**交互 ≥ 4、界面 ≥ 3**。
+> 3. **原站实拍优先**：`Web`/`macOS` 支持 `presentation` = `media`（高清实拍/短录屏）、`hybrid`（实拍对照 + 双模型高保真复刻）、`demo`（高保真交互或 `palette`/`type_scale`）；制作前须跑 `tools/inspect_site.py` 取样，出稿后须跑 `tools/render_diff.py` 验真并遵循 `docs/dual-llm-protocol.md` 与 `src/design/prompts/`。
+> 4. 含 `demo` 的条目必须带独立 `<style>`（`len ≥ 320`）、有效对象数组 `knobs`（且在 CSS 中用 `var(--...)` 引用）与真实可运行 `<!--code-->`。
+> 5. 运行 `python3 build.py <date> --export-feed /tmp/design-feed.json --check` 导出后，POST 至 `/api/feed/ingest`（建议带 `"strict_design": true`）。
 
 ## 阶段化流程（可断点续跑）
 状态文件：`stage/<date>/state.json`，用 `python3 tools/stage.py <date> next|done <阶段> [备注]|show`。
