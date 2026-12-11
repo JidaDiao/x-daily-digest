@@ -4,7 +4,8 @@
 
 - 仓库与 VPS 侧仍保持 **零 LLM API Key / 零直接推理调用**。
 - 状态机、盲评映射、熔断器、配额优先级与胜率记分板统一由 VPS `src/daily-portal/bin/design_collab.py`（`/api/collab/*`，Bearer `$DAILY_API_TOKEN`）持久化到 `prefs.db`。
-- 传输层解耦：优先通过 **Botbridge** 收发消息与图片附件（单文件 `≤ 50 MiB`）；若两 Bot 运行环境无法直连 Botbridge，则各自通过 HTTPS 轮询 `GET /api/collab/jobs?assignee=muse|grok` 并调用 `POST /api/collab/jobs/<job_id>/submit` 异步交接。
+- 传输层定案（最小权限）：Grok Bot **不持有** `$DAILY_API_TOKEN`，不直连 VPS `/api/collab/*`。由 **Muse 唯一负责**调用 VPS `/api/collab/*` 状态机与 `submit`，并统一通过 **Botbridge 文本 + 图片附件**（单文件 `≤ 50 MiB`）向 `grok` 派单收稿（`dual_bakeoff` 互评先拉 `?blind_for=grok` 脱敏 `A`/`B` 再发给 Grok）。
+- 运行分工：若 Muse 容器内 headless Chrome 经出口代理无法直连外站，**串行**在 VPS 上使用独立虚拟环境（`/srv/daily/venv-pw/bin/python3 /srv/daily/repo/src/design/tools/inspect_site.py`）执行外站取样，`render_diff.py` 客观渲染验真与 `ffmpeg` 录屏压缩在 Muse 本地运行。
 
 ---
 

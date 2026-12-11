@@ -165,7 +165,7 @@ async def inspect(args) -> dict:
     try:
         async with async_playwright() as p:
             exe = find_chrome_executable()
-            kw = {"args": ["--no-sandbox", "--disable-gpu"]}
+            kw = {"args": ["--no-sandbox", "--disable-gpu", "--disable-dev-shm-usage"]}
             if exe:
                 kw["executable_path"] = exe
             browser = await p.chromium.launch(**kw)
@@ -182,11 +182,19 @@ async def inspect(args) -> dict:
                 ctx = await browser.new_context(**ctx_kw)
                 pg = await ctx.new_page()
                 pg.set_default_timeout(20000)
+                goto_err = None
                 try:
                     await pg.goto(args.url, wait_until="domcontentloaded", timeout=20000)
                 except Exception as e:
+                    goto_err = f"{type(e).__name__}: {e}"
                     print("[inspect] goto 未完成，按当前状态取样:", type(e).__name__, file=sys.stderr)
                 await pg.wait_for_timeout(args.wait)
+
+                cur_url = (pg.url or "").strip().lower()
+                if cur_url.startswith(("chrome-error://", "about:neterror", "edge-error://")) or (
+                    goto_err and cur_url in ("", "about:blank")
+                ):
+                    raise RuntimeError(f"navigation reached error page ({pg.url!r}): {goto_err or 'network/tunnel failure'}")
 
                 shot_path = out_dir / "shot.png"
                 await pg.screenshot(path=str(shot_path), timeout=15000)
