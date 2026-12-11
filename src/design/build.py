@@ -21,6 +21,7 @@ import base64
 import datetime as _dt
 import glob
 import json
+import mimetypes
 import os
 import re
 import subprocess
@@ -54,8 +55,11 @@ os.chdir(SCRIPT_DIR)
 date = A.date
 IS_V3 = "2026-11-01" <= date < "2026-12-10"
 IS_V4 = date >= "2026-12-10"
+IS_V5 = date >= "2026-12-12"
 TARGET_COUNT = 10 if IS_V4 else (8 if IS_V3 else 4)
 COOLDOWN_DAYS = 30 if IS_V4 else 1
+VALID_CATEGORIES = ("motion", "interaction", "card", "color_surface", "typography", "layout", "navigation", "component")
+VALID_PRESENTATIONS = ("hybrid", "demo", "media")
 
 ERR: list[str] = []
 WARN: list[str] = []
@@ -107,8 +111,48 @@ def load_layout(blocks_dir):
     return L
 
 
+_VIDEO_EXTS = (".mp4", ".webm", ".mov")
+_ENTITY_RE = re.compile(r"&(?:amp|lt|gt|quot|apos|nbsp|#\d+|#x[0-9a-f]+);", re.I)
+
+
 def b64(p):
-    return "data:image/webp;base64," + base64.b64encode(open(p, "rb").read()).decode()
+    mime = mimetypes.guess_type(p)[0] or "image/png"
+    return f"data:{mime};base64," + base64.b64encode(open(p, "rb").read()).decode()
+
+
+def _is_remote_or_vault_media(u):
+    s = str(u or "").strip()
+    if not s or ".." in s or "\x00" in s:
+        return False
+    return s.startswith(("http://", "https://", "/api/vault/media/", "/api/vault/media-file/", "/design/"))
+
+
+def _is_external_ref(u):
+    s = str(u or "").strip()
+    return s.startswith(("data:", "blob:")) or _is_remote_or_vault_media(s)
+
+
+def _effective_presentation(meta, demo_html):
+    pres = str(meta.get("presentation") or "").strip().lower()
+    if pres:
+        return pres
+    if meta.get("kind") == "App":
+        return "media"
+    has_ref = bool(meta.get("thumb") or meta.get("ref_media") or meta.get("poster") or meta.get("video_src"))
+    if has_ref and demo_html:
+        return "hybrid"
+    if has_ref:
+        return "media"
+    return "demo"
+
+
+def _check_video_attrs(fname, html_frag):
+    for v in re.findall(r"<video[^>]*>", html_frag):
+        for att in ("muted", "loop", "playsinline"):
+            if not re.search(r"\b%s\b" % att, v):
+                ERR.append(f"{fname}: <video> 缺 {att}")
+        if 'preload="metadata"' not in v and 'preload="none"' not in v:
+            ERR.append(f"{fname}: <video> 要 preload=\"metadata\"（懒加载）")
 
 
 def part(s, tag):
@@ -232,27 +276,93 @@ else:
     elif need:
         WARN.append("focus 不足已放行：" + "；".join(need))
 
-    # 素材校验：Web 与 macOS 为可交互 live demo；App 为 Mobbin 原图/原视频（支持外置 data-src 或 data-b64）
+    # 素材校验：v5 允许 Web/macOS 走 media（原站高清实拍）或 token 舞台（palette/type_scale），不再硬逼盲搓 demo
+    strict_v5_mode = IS_V5 and not (A.allow_short and short)
+    cat_hist: dict[str, int] = {}
     for f, s, m in blocks:
         d = part(s, "demo")
+        code_txt = part(s, "code")
         k = m.get("kind")
+        cat = str(m.get("category") or "").strip().lower()
+        if IS_V5:
+            if cat in VALID_CATEGORIES:
+                cat_hist[cat] = cat_hist.get(cat, 0) + 1
+            elif strict_v5_mode:
+                ERR.append(f"{f}: v5 要求 meta.category 必填且为 {list(VALID_CATEGORIES)} 之一，现在是 {m.get('category')!r}")
+            else:
+                WARN.append(f"{f}: 缺少 v5 meta.category（--allow-short 暂放行）")
+
+        pres = _effective_presentation(m, d)
+        has_token_stage = bool(m.get("palette") or m.get("type_scale"))
+        if pres not in VALID_PRESENTATIONS:
+            ERR.append(f"{f}: meta.presentation 必须是 {list(VALID_PRESENTATIONS)} 之一，现在是 {pres!r}")
+
+        if IS_V5 and "knobs" in m and m.get("knobs") is not None:
+            raw_knobs = m.get("knobs")
+            if not isinstance(raw_knobs, list):
+                ERR.append(f"{f}: meta.knobs 必须是对象数组")
+            else:
+                for ki, ko in enumerate(raw_knobs):
+                    if not isinstance(ko, dict):
+                        ERR.append(f"{f}: meta.knobs[{ki}] 必须是包含 var 与 label 的对象，禁止字符串草稿")
+                        continue
+                    raw_kv = str(ko.get("var") or ko.get("name") or "").strip().lstrip("-")
+                    kv = "--" + raw_kv if raw_kv else ""
+                    if not re.fullmatch(r"--[a-zA-Z0-9_-]+", kv) or not str(ko.get("label") or "").strip():
+                        ERR.append(f"{f}: meta.knobs[{ki}] 缺少合法 var(--name) 或 label")
+                    elif d and not re.search(rf"var\s*\(\s*{re.escape(kv)}(?=\s*[,)])", d, re.I):
+                        ERR.append(f"{f}: meta.knobs[{ki}] 变量 {kv} 未在 <!--demo--> 中通过 var({kv}) 引用")
+
         if k in ("Web", "macOS"):
-            if len(d) < 120 or not re.search(r"<script|:hover|:active|animation|transition|@keyframes", d):
-                ERR.append(f"{f}: {k} 条目要有可交互的 live demo（HTML+CSS 动效/JS）")
+            if IS_V5 and (pres == "media" or (pres == "demo" and has_token_stage and not d)):
+                if pres == "media":
+                    mrefs = [x for x in (m.get("ref_media"), m.get("thumb"), m.get("poster"), m.get("video_src")) if x]
+                    mrefs += re.findall(r'(?:data-src|data-b64|src|poster)="(?:inline:)?([^"]+)"', d)
+                    if not mrefs:
+                        ERR.append(f"{f}: {k} presentation=media 条目必须提供原站截图或录屏路径")
+                    for mr in mrefs:
+                        if not _is_external_ref(mr) and not os.path.exists(mr):
+                            ERR.append(f"{f}: 对照素材文件不存在：{mr}")
+                    _check_video_attrs(f, d)
+            else:
+                if len(d) < 120 or not re.search(r"<script|:hover|:active|animation|transition|@keyframes", d):
+                    ERR.append(f"{f}: {k} 条目要有可交互的 live demo（HTML+CSS 动效/JS）")
+                elif IS_V5:
+                    if not re.search(r"<style\b", d, re.I):
+                        ERR.append(f"{f}: v5 交互 demo 必须包含独立 <style> 块，禁止单行内联线框")
+                    if strict_v5_mode and len(d) < 320:
+                        ERR.append(f"{f}: v5 交互 demo 过短（{len(d)} < 320 字符），若不适合复刻请改为 presentation=\"media\" 展示原站实拍")
+                    if strict_v5_mode and code_txt and "\n" not in code_txt and "<" not in code_txt and "{" not in code_txt:
+                        ERR.append(f"{f}: <!--code--> 不能是单行伪代码描述，须提供真实可运行片段")
+                    if pres == "hybrid":
+                        hrefs = [x for x in (m.get("ref_media"), m.get("thumb"), m.get("poster"), m.get("video_src")) if x]
+                        if not hrefs:
+                            ERR.append(f"{f}: presentation=hybrid 必须提供原站对照截图或录屏（ref_media/thumb/poster/video_src）")
+                        for hr in hrefs:
+                            if not _is_external_ref(hr) and not os.path.exists(hr):
+                                ERR.append(f"{f}: hybrid 对照素材文件不存在：{hr}")
         else:
             refs = re.findall(r'(?:data-src|data-b64|src|poster)="(?:inline:)?([^"]+)"', d)
-            local = [r for r in refs if not r.startswith(("http", "data:", "blob:"))]
+            local = [r for r in refs if not _is_external_ref(r)]
             if not local and not re.search(r"<img|<video", d):
                 ERR.append(f"{f}: App 条目要有本地视频或图片素材（assets/{date}/…）")
             for r in local:
                 if not os.path.exists(r):
                     ERR.append(f"{f}: 素材文件不存在：{r}")
-            for v in re.findall(r"<video[^>]*>", d):
-                for att in ("muted", "loop", "playsinline"):
-                    if not re.search(r"\b%s\b" % att, v):
-                        ERR.append(f"{f}: <video> 缺 {att}")
-                if 'preload="metadata"' not in v and 'preload="none"' not in v:
-                    ERR.append(f"{f}: <video> 要 preload=\"metadata\"（懒加载）")
+            _check_video_attrs(f, d)
+
+    if IS_V5 and cat_hist:
+        c_errs = []
+        if len(cat_hist) < 5:
+            c_errs.append(f"仅覆盖 {len(cat_hist)}/5 个不同 category（当前：{sorted(cat_hist.keys())}）")
+        over = {ck: cv for ck, cv in cat_hist.items() if cv > 3}
+        if over:
+            c_errs.append(f"单个 category 超过 3 条上限：{over}")
+        if c_errs:
+            if strict_v5_mode:
+                ERR.append("v5 品类均衡未通过：" + "；".join(c_errs))
+            else:
+                WARN.append("v5 品类均衡暂放行（--allow-short）：" + "；".join(c_errs))
 
     # 30 天（v4）/ 上一期（v3）去重
     psites, pel = set(), set()
@@ -422,7 +532,30 @@ for f, s, meta in blocks:
     url_e = esc_txt(meta_url)
     params = "".join(f"<li>{esc_txt(p)}</li>" for p in meta.get("params", []))
     tags_html = "".join(f'<span class="tag">{esc_txt(t)}</span>' for t in meta.get("tags", []))
-    thumb = f'<img class="thumb" src="{b64(meta["thumb"])}" alt="{name_e} 原站截图（对照）" loading="lazy">' if meta.get("thumb") else ""
+    thumb_raw = str(meta.get("thumb") or "").strip()
+    if thumb_raw:
+        if _is_remote_or_vault_media(thumb_raw):
+            thumb = f'<img class="thumb" src="{esc_txt(thumb_raw)}" alt="{name_e} 原站截图（对照）" loading="lazy">'
+        elif os.path.exists(thumb_raw):
+            thumb = f'<img class="thumb" src="{b64(thumb_raw)}" alt="{name_e} 原站截图（对照）" loading="lazy">'
+        else:
+            ERR.append(f"{f}: meta.thumb 文件不存在：{thumb_raw}")
+            thumb = ""
+    else:
+        thumb = ""
+    demo_inner = part(s, "demo")
+    eff_pres = _effective_presentation(meta, demo_inner)
+    if not demo_inner and eff_pres == "media":
+        raw_v = str(meta.get("video_src") or "").strip()
+        raw_ref = str(meta.get("ref_media") or meta.get("poster") or meta.get("thumb") or "").strip()
+        if not raw_v and raw_ref and urlparse(raw_ref).path.lower().endswith(_VIDEO_EXTS):
+            raw_v = raw_ref
+            raw_ref = str(meta.get("poster") or meta.get("thumb") or "").strip()
+        if raw_v:
+            post_attr = f' poster="{esc_txt(raw_ref)}"' if raw_ref else ""
+            demo_inner = f'<video muted loop playsinline preload="metadata" data-src="{esc_txt(raw_v)}"{post_attr}></video>'
+        elif raw_ref:
+            demo_inner = f'<img src="{esc_txt(raw_ref)}" alt="{name_e}" loading="lazy">'
     fo_cls = {"交互": "ix", "界面": "ui", "兼具": "both"}.get(fo or "", "")
     focus = f'<span class="focus f-{fo_cls}">{esc_txt(fo)}</span>' if fo else ""
     howfresh = ""
@@ -442,9 +575,9 @@ for f, s, meta in blocks:
     tags_attr = esc_txt(",".join(str(x) for x in (meta.get("tags") or [])))
     ref_txt = esc_txt(meta.get("ref", "原站"))
     ref_link = f'<a href="{url_e}" target="_blank" rel="noopener">{ref_txt} ↗</a>' if url_e else f'<span>{ref_txt}</span>'
-    cards.append(f'''<article class="block design in" id="b-{k}" data-sig-id="{sig_id}" data-site="{name_e}" data-url="{url_e}" data-kind="{esc_txt(kind)}" data-focus="{esc_txt(fo or '')}" data-tags="{tags_attr}">
+    card_html = f'''<article class="block design in" id="b-{k}" data-sig-id="{sig_id}" data-site="{name_e}" data-url="{url_e}" data-kind="{esc_txt(kind)}" data-focus="{esc_txt(fo or '')}" data-tags="{tags_attr}">
 <header class="bh"><span class="kind {esc_txt(kind.lower())}">{esc_txt(kind)}</span>{focus}<h2>{name_e}</h2><span class="sub">{esc_txt(meta.get("subtitle", ""))}</span></header>
-<div class="demo d-{k}">{part(s, "demo")}</div>
+<div class="demo d-{k}">{demo_inner}</div>
 <div class="bb"><p class="why">{esc_txt(meta.get("why", ""))}</p><div class="tags">{tags_html}</div>
 <div class="ref">{thumb}<div class="links">{ref_link}<span class="note">{esc_txt(meta.get("note", ""))}</span></div></div>
 <div class="act"><span class="df-stars" aria-label="评分"></span><button class="df-fav" type="button"></button></div>
@@ -452,11 +585,19 @@ for f, s, meta in blocks:
 <details><summary>关键参数</summary><ul class="params">{params}</ul></details>
 {knobs}
 {code_block}
-</div></article>''')
-    for r in re.findall(r'(?:data-src|data-b64|src|poster)="(?:inline:)?([^"]+)"', part(s, "demo")) + ([meta["thumb"]] if meta.get("thumb") else []):
-        if r not in seen_assets and os.path.exists(r):
+</div></article>'''
+    bad_ent = _ENTITY_RE.findall(card_html)
+    if bad_ent:
+        ERR.append(f"{f}: 含 HTML 实体（会被连接器还原）：{sorted(set(bad_ent))}")
+    cards.append(card_html)
+    # 排除已 base64 内联进 HTML 的 meta.thumb 与 poster="inline:..."，避免重复计入体积
+    for r in re.findall(r'(?:data-src|data-b64|src|poster)="(?!inline:)([^"]+)"', demo_inner):
+        if r not in seen_assets and not _is_external_ref(r) and os.path.exists(r):
             seen_assets.add(r)
             total_asset_bytes += os.path.getsize(r)
+
+if ERR:
+    die()
 
 cards = [re.sub(r'poster="inline:([^"]+)"', lambda m: 'poster="' + b64(m.group(1)) + '"', c) for c in cards]
 shortnote = ""
@@ -487,8 +628,10 @@ t = (
     .replace("{{OPENING}}", opening)
 )
 
-bad = re.findall(r"&(?:amp|lt|gt|quot|apos|nbsp|#\d+|#x[0-9a-f]+);", t, re.I)
-assert not bad, f"HTML 实体会被连接器还原: {set(bad)}"
+bad = _ENTITY_RE.findall(t)
+if bad:
+    ERR.append(f"渲染产物含 HTML 实体（会被连接器还原）：{sorted(set(bad))}")
+    die()
 out = A.out or os.path.abspath(f"{date}.html")
 out_tmp = f"{out}.tmp.{os.getpid()}"
 with open(out_tmp, "w", encoding="utf-8") as of:
@@ -515,6 +658,7 @@ if should_record and not ERR:
         "date": date,
         "sites": [site_of(m.get("name", ""), m.get("url", "")) for _, _, m in blocks],
         "elements": sorted({str(x).lower() for _, _, m in blocks for x in (m.get("elements", []) + [m.get("key")]) if x}),
+        "categories": [str(m.get("category")).strip().lower() for _, _, m in blocks if m.get("category")],
     })
     ents.sort(key=lambda e: e.get("date") or "")
     htmp = f"{A.history}.tmp.{os.getpid()}"
@@ -537,29 +681,45 @@ if A.export_feed:
             "code": code,
             "ref": m.get("ref") or "原站",
         }
-        # 向后兼容透传 Design Vault 可选检索语义字段与原子拆解
+        # 向后兼容透传 Design Vault 检索语义、展示保真配置与双模型溯源字段
         for opt_k in (
             "category", "patterns", "use_cases", "aesthetic",
             "motion_level", "surface_tone", "design_principle",
             "retrieval_queries", "adapt_notes", "avoid_when", "atoms",
+            "presentation", "default_view", "stage_bg", "demo_scale",
+            "design_width", "palette", "type_scale", "fidelity", "craft_meta", "enriched_by",
         ):
             if m.get(opt_k) is not None:
                 payload[opt_k] = m[opt_k]
-        if kind in ("Web", "macOS"):
+
+        def _norm_asset_url(raw_u: str | None) -> str:
+            sv = str(raw_u or "").strip()
+            if not sv:
+                return ""
+            if _is_remote_or_vault_media(sv) or sv.startswith("/favorites/"):
+                return sv
+            return "/design/" + sv.lstrip("/")
+
+        eff_pres = _effective_presentation(m, demo_html)
+        ms_src = re.search(r'data-src="([^"]+)"', demo_html)
+        ms_b64 = re.search(r'data-b64="([^"]+)"', demo_html)
+        ms_pos = re.search(r'poster="(?:inline:)?([^"]+)"', demo_html)
+        ms_img = re.search(r'<img[^>]*\ssrc="([^"]+)"', demo_html)
+        v_src = m.get("video_src") or (ms_src.group(1) if ms_src else None)
+        ref_raw = m.get("ref_media")
+        if ref_raw and urlparse(str(ref_raw)).path.lower().endswith(_VIDEO_EXTS):
+            if not v_src:
+                v_src = ref_raw
+            ref_raw = None
+        p_src = ref_raw or m.get("poster") or m.get("thumb") or (ms_pos.group(1) if ms_pos else None) or (ms_img.group(1) if ((kind == "App" or eff_pres == "media") and ms_img) else None)
+        if v_src:
+            payload["video_src"] = _norm_asset_url(v_src)
+        if ms_b64:
+            payload["video_b64"] = _norm_asset_url(ms_b64.group(1))
+        if p_src:
+            payload["poster"] = _norm_asset_url(p_src)
+        if kind in ("Web", "macOS") and demo_html and eff_pres != "media":
             payload["demo_html"] = demo_html
-        else:
-            ms_src = re.search(r'data-src="([^"]+)"', demo_html)
-            ms_b64 = re.search(r'data-b64="([^"]+)"', demo_html)
-            ms_pos = re.search(r'poster="(?:inline:)?([^"]+)"', demo_html)
-            ms_img = re.search(r'<img[^>]*\ssrc="([^"]+)"', demo_html)
-            if ms_src:
-                payload["video_src"] = "/design/" + ms_src.group(1).lstrip("/")
-            if ms_b64:
-                payload["video_b64"] = "/design/" + ms_b64.group(1).lstrip("/")
-            if ms_pos:
-                payload["poster"] = "/design/" + ms_pos.group(1).lstrip("/")
-            elif ms_img:
-                payload["poster"] = "/design/" + ms_img.group(1).lstrip("/")
         feed_items.append({
             "item_id": f"design:{date}:{k}",
             "channel": "design",
