@@ -1,16 +1,32 @@
-# DiaoDaily 设计灵感 2.0 · 多源灵感池配置
-# 规则（2026-12-10 起）：每日固定 10 条，包含 Web / macOS 可交互 Live Demo 与 App Mobbin 原图/原视频，
-# 不限定各品类具体配额，30 天站点冷却，优先从个人 Mobbin Collections 与高信噪比独立设计站取料。
+# DiaoDaily 设计灵感 v5 · 多维度灵感池配置
+# 规则（2026-12-12 起）：
+# - 每日固定 10 条（Web / macOS / App 比例自由），至少覆盖 5 个不同 category，单 category ≤ 3 条；
+# - 8 大标准分类：motion / interaction / card / color_surface / typography / layout / navigation / component；
+# - 原站实拍优先：capture_mode 支持 media（高清截图/短录屏）、hybrid（实拍 + 高保真双模型复刻）、demo（纯交互/token 舞台）；
+# - 30 天站点冷却，优先从个人 Mobbin Collections 与高信噪比独立设计站取料（已排除停服的 Arc / Read.cv / Height）。
 
 cooldown_days: 30
 daily_target: 10
+
+category_quota:
+  min_distinct: 5
+  max_per_category: 3
+  window_days: 7
+  bakeoff_per_day: 2
+
+subtopics:
+  - data_viz
+  - iconography
+  - empty_feedback
+  - shader_bg
+  - full_screen
 
 sources:
   mobbin:
     priority: 1
     kinds: [App, Web, macOS]
     prefer_collections: true
-    notes: "优先读取用户 Mobbin Collections（mobbin list_collections / get_collection_contents），其次按交互流/高颜值卡片搜索。"
+    notes: "优先读取用户 Mobbin Collections（mobbin list_collections / get_collection_contents），其次按以下 8 大类场景词搜索。"
     queries:
       - "bottom sheet modal with grabber and action buttons"
       - "onboarding flow with interactive cards and smooth transition"
@@ -20,46 +36,114 @@ sources:
       - "pricing comparison card with toggle"
       - "clean editorial profile card with subtle shadow"
       - "settings screen with tactile toggle and micro copy"
+      - "minimal dark and light theme color palette surface"
+      - "bold editorial typography hero layout hierarchy"
+      - "analytics dashboard metric card and minimal chart"
+      - "empty state illustration and loading skeleton feedback"
+      - "floating bottom tab bar navigation transition"
+      - "payment confirmation checkmark micro animation"
 
   web_curated:
     priority: 1
     kind: Web
     sites:
-      - {name: "Godly", url: "https://godly.website", focus: "高水准交互与网页动效"}
-      - {name: "60fps.design", url: "https://60fps.design", focus: "微交互、手势、丝滑细节"}
-      - {name: "Design Spells", url: "https://www.designspells.com", focus: "巧思彩蛋与微观交互"}
-      - {name: "Refero", url: "https://refero.design", focus: "真实 Web/iOS 产品界面拆解"}
-      - {name: "Minimal Gallery", url: "https://minimal.gallery", focus: "克制极简排版与留白"}
-      - {name: "Land-book", url: "https://land-book.com", focus: "高质量 SaaS 与独立产品页"}
-      - {name: "Codrops", url: "https://tympanus.net/codrops", focus: "前沿 CSS/WebGL/动效实验室"}
+      - {name: "Godly", url: "https://godly.website", focus: "高水准交互与网页动效", categories: [motion, layout], capture_mode: media}
+      - {name: "60fps.design", url: "https://60fps.design", focus: "微交互、手势、丝滑细节", categories: [motion, interaction], capture_mode: hybrid}
+      - {name: "Design Spells", url: "https://www.designspells.com", focus: "巧思彩蛋与微观交互", categories: [interaction, motion, component], capture_mode: hybrid}
+      - {name: "Refero", url: "https://refero.design", focus: "真实 Web/iOS 产品界面拆解", categories: [layout, navigation, card], capture_mode: media}
+      - {name: "Minimal Gallery", url: "https://minimal.gallery", focus: "克制极简排版与留白", categories: [layout, typography, color_surface], capture_mode: media}
+      - {name: "Land-book", url: "https://land-book.com", focus: "高质量 SaaS 与独立产品页", categories: [layout, card], capture_mode: media}
+      - {name: "Codrops", url: "https://tympanus.net/codrops", focus: "前沿 CSS/WebGL/动效实验室", categories: [motion, color_surface], capture_mode: media}
 
   design_engineers:
     priority: 1
     kind: Web
     sites:
-      - {name: "Rauno Freiberg", url: "https://rauno.me/craft", focus: "顶级前端交互工艺"}
-      - {name: "Emil Kowalski", url: "https://emilkowal.ski", focus: "抽屉/Toast/弹簧微动效"}
-      - {name: "Paco Coursey", url: "https://paco.me", focus: "极简命令面板与排版"}
-      - {name: "Jakub Krehel", url: "https://jakub.kr", focus: "微交互细节拆解"}
-      - {name: "Dub", url: "https://dub.co", focus: "克制 SaaS 卡片与微动效"}
-      - {name: "Linear", url: "https://linear.app", focus: "键盘流、命令面板、冷冽质感"}
-      - {name: "Paper", url: "https://paper.design", focus: "画布交互与卡片材质"}
-      - {name: "Plain", url: "https://www.plain.com", focus: "高密度 B2B 列表与标签"}
-      - {name: "Typefully", url: "https://typefully.com", focus: "写作编辑微交互"}
-      - {name: "Mintlify", url: "https://www.mintlify.com", focus: "文档导航与薄荷点缀"}
+      - {name: "Rauno Freiberg", url: "https://rauno.me/craft", focus: "顶级前端交互工艺", categories: [interaction, motion], capture_mode: hybrid}
+      - {name: "Emil Kowalski", url: "https://emilkowal.ski", focus: "抽屉/Toast/弹簧微动效", categories: [interaction, motion, component], capture_mode: hybrid}
+      - {name: "Paco Coursey", url: "https://paco.me", focus: "极简命令面板与排版", categories: [navigation, typography], capture_mode: hybrid}
+      - {name: "Jakub Krehel", url: "https://jakub.kr", focus: "微交互细节拆解", categories: [motion, interaction], capture_mode: hybrid}
+      - {name: "Motion.dev Examples", url: "https://motion.dev/examples", focus: "弹簧曲线与共享元素转场", categories: [motion, interaction], capture_mode: hybrid}
+      - {name: "Easing.dev", url: "https://easing.dev", focus: "缓动曲线体感与微动效对照", categories: [motion], capture_mode: hybrid}
+      - {name: "Jhey", url: "https://craftofui.dev", focus: "前沿 CSS 状态切换与微组件", categories: [component, motion], capture_mode: hybrid}
+      - {name: "Rive Community", url: "https://rive.app/community", focus: "交互式状态机与轻量矢量动效", categories: [motion, component], capture_mode: media}
+      - {name: "Dub", url: "https://dub.co", focus: "克制 SaaS 卡片与微动效", categories: [card, motion], capture_mode: hybrid}
+      - {name: "Linear", url: "https://linear.app", focus: "键盘流、命令面板、冷冽质感", categories: [navigation, color_surface, component], capture_mode: media}
+      - {name: "Paper", url: "https://paper.design", focus: "画布交互与卡片材质", categories: [card, color_surface], capture_mode: hybrid}
+      - {name: "Plain", url: "https://www.plain.com", focus: "高密度 B2B 列表与标签", categories: [component, layout], capture_mode: hybrid}
+      - {name: "Typefully", url: "https://typefully.com", focus: "写作编辑微交互", categories: [interaction, card], capture_mode: hybrid}
+      - {name: "Mintlify", url: "https://www.mintlify.com", focus: "文档导航与薄荷点缀", categories: [navigation, color_surface], capture_mode: hybrid}
+
+  color_and_surface:
+    priority: 1
+    kind: Web
+    notes: "优先沉淀结构化 palette[]、WCAG 对比度、渐变纹理与多层阴影材质。"
+    sites:
+      - {name: "Dark Mode Design", url: "https://www.darkmodedesign.com", focus: "克制暗色表面层级与对比度", categories: [color_surface, layout], capture_mode: media}
+      - {name: "Realtime Colors", url: "https://www.realtimecolors.com", focus: "实时 UI 配色体系与明暗对照", categories: [color_surface], capture_mode: demo}
+      - {name: "Radix Colors", url: "https://www.radix-ui.com/colors", focus: "12 阶语义色板与无障碍对比度", categories: [color_surface], capture_mode: demo}
+      - {name: "ShaderGradient", url: "https://www.shadergradient.co", focus: "柔和环境渐变与材质光感", categories: [color_surface, motion], capture_mode: media}
+      - {name: "Curated.design", url: "https://www.curated.design", focus: "高审美色板、网格与品牌质感", categories: [color_surface, layout, card], capture_mode: media}
+      - {name: "MaxiBestOf", url: "https://maxibestof.one", focus: "精选网页视觉色彩与字体搭配", categories: [color_surface, typography, layout], capture_mode: media}
+
+  typography_editorial:
+    priority: 1
+    kind: Web
+    notes: "优先截取原站高清排版图并附 type_scale[]（字族、字重、字号、行高、字距）。"
+    sites:
+      - {name: "Typewolf", url: "https://www.typewolf.com", focus: "真实网站字体配对与编辑层级", categories: [typography], capture_mode: media}
+      - {name: "Fonts In Use", url: "https://fontsinuse.com", focus: "经典与当代排版案例归档", categories: [typography, layout], capture_mode: media}
+      - {name: "Fontshare", url: "https://www.fontshare.com", focus: "高品质免费商用字族与字阶标尺", categories: [typography], capture_mode: media}
+      - {name: "Httpster", url: "https://httpster.net", focus: "强烈字体节奏与独立站点构图", categories: [typography, layout], capture_mode: media}
+      - {name: "Pangram Pangram", url: "https://pangrampangram.com", focus: "标题表现力字体与细节字距", categories: [typography, color_surface], capture_mode: media}
+
+  cards_layouts_nav:
+    priority: 1
+    kind: Web
+    notes: "覆盖 Bento 卡片墙、完整页面构图、导航条、页脚、OG 卡片与基础组件形态。"
+    sites:
+      - {name: "BentoGrids", url: "https://bentogrids.com", focus: "Bento 便当盒卡片构图与材质", categories: [card, layout], capture_mode: media}
+      - {name: "Screenlane", url: "https://screenlane.com", focus: "Web/移动端真实组件与界面流", categories: [component, card, navigation], capture_mode: media}
+      - {name: "SaaSFrame", url: "https://www.saasframe.io", focus: "SaaS 定价卡、空状态与仪表盘", categories: [card, layout, component], capture_mode: media}
+      - {name: "Navbar Gallery", url: "https://www.navbar.gallery", focus: "顶栏、悬浮导航与下拉菜单", categories: [navigation], capture_mode: media}
+      - {name: "Footer.design", url: "https://www.footer.design", focus: "克制页脚排版与信息架构", categories: [navigation, layout], capture_mode: media}
+      - {name: "Component Gallery", url: "https://component.gallery", focus: "一流设计系统控件对比", categories: [component, navigation], capture_mode: hybrid}
+      - {name: "SiteInspire", url: "https://www.siteinspire.com", focus: "编辑感版式网格与留白比例", categories: [layout, typography], capture_mode: media}
+      - {name: "OGimage.gallery", url: "https://www.ogimage.gallery", focus: "高密度信息分享卡片构图", categories: [card, typography], capture_mode: media}
+
+  icons_and_dataviz:
+    priority: 1
+    kind: Web
+    notes: "补充图标风格语言与高信噪比数据可视化卡片（归入 component / card）。"
+    sites:
+      - {name: "Phosphor Icons", url: "https://phosphoricons.com", focus: "6 字重统一描边图标系统", categories: [component], capture_mode: media, subtopic: iconography}
+      - {name: "macOSicons", url: "https://macosicons.com", focus: "拟物与极简桌面图标光影材质", categories: [color_surface, card], capture_mode: media, subtopic: iconography}
+      - {name: "Tremor", url: "https://tremor.so", focus: "克制仪表盘 KPI 卡片与迷你折线图", categories: [card, component], capture_mode: hybrid, subtopic: data_viz}
+      - {name: "Observable", url: "https://observablehq.com/explore", focus: "交互式数据图形与可读性标注", categories: [card, interaction], capture_mode: media, subtopic: data_viz}
+      - {name: "Datawrapper River", url: "https://www.datawrapper.de/river", focus: "新闻级图表配色与排印克制感", categories: [typography, color_surface, card], capture_mode: media, subtopic: data_viz}
+      - {name: "FlowingData", url: "https://flowingdata.com", focus: "非模板化统计可视化表达", categories: [layout, card], capture_mode: media, subtopic: data_viz}
 
   macos_apps:
     priority: 1
     kind: macOS
-    notes: "复刻为带有 macOS 原生窗口/菜单栏/毛玻璃/快捷键 HUD 质感的桌面可交互 Live Demo"
+    notes: "优先截取真实桌面 UI 或短录屏（media / hybrid），仅对可高度还原的窗口/菜单栏/胶囊控件做交互复刻，禁止脑补素白线框。"
     apps:
-      - {name: "Raycast", url: "https://www.raycast.com", focus: "命令面板、快捷键 kbd、插件扩展视图"}
-      - {name: "CleanShot X", url: "https://cleanshot.com", focus: "悬浮截图工具条、快速标注、圆角阴影"}
-      - {name: "Alcove", url: "https://tryalcove.com", focus: "刘海灵动岛展开交互与音频胶囊"}
-      - {name: "Things 3", url: "https://culturedcode.com/things", focus: "原生三层柔影、快捷展开收起"}
-      - {name: "Screen Studio", url: "https://screen.studio", focus: "桌面录屏时间轴缩放与自动跟随"}
-      - {name: "Bike Outliner", url: "https://www.hogbaysoftware.com/bike", focus: "大纲打字机聚焦与平滑行切换"}
-      - {name: "Orbit", url: "https://orbit.app", focus: "原生菜单栏 popover 与轻量状态切换"}
-      - {name: "Craft", url: "https://www.craft.do", focus: "macOS 原生文档卡片与毛玻璃侧栏"}
-      - {name: "Amie", url: "https://amie.so", focus: "日程块拖拽、番茄钟与播放卡片"}
-      - {name: "Superhuman", url: "https://superhuman.com", focus: "快捷键 Toast HUD 与命令流"}
+      - {name: "Raycast", url: "https://www.raycast.com", focus: "命令面板、快捷键 kbd、插件扩展视图", categories: [navigation, interaction], capture_mode: hybrid}
+      - {name: "CleanShot X", url: "https://cleanshot.com", focus: "悬浮截图工具条、快速标注、圆角阴影", categories: [component, color_surface], capture_mode: hybrid}
+      - {name: "Alcove", url: "https://tryalcove.com", focus: "刘海灵动岛展开交互与音频胶囊", categories: [motion, interaction], capture_mode: hybrid}
+      - {name: "Things 3", url: "https://culturedcode.com/things", focus: "原生三层柔影、快捷展开收起", categories: [card, color_surface], capture_mode: hybrid}
+      - {name: "Screen Studio", url: "https://screen.studio", focus: "桌面录屏时间轴缩放与自动跟随", categories: [motion, interaction], capture_mode: media}
+      - {name: "Bike Outliner", url: "https://www.hogbaysoftware.com/bike", focus: "大纲打字机聚焦与平滑行切换", categories: [interaction, typography], capture_mode: media}
+      - {name: "Orbit", url: "https://orbit.app", focus: "原生菜单栏 popover 与轻量状态切换", categories: [navigation, component], capture_mode: media}
+      - {name: "Craft", url: "https://www.craft.do", focus: "macOS 原生文档卡片与毛玻璃侧栏", categories: [card, color_surface, navigation], capture_mode: media}
+      - {name: "Amie", url: "https://amie.so", focus: "日程块拖拽、番茄钟与播放卡片", categories: [interaction, card], capture_mode: media}
+      - {name: "Superhuman", url: "https://superhuman.com", focus: "快捷键 Toast HUD 与命令流", categories: [component, interaction], capture_mode: hybrid}
+      - {name: "Bear", url: "https://bear.app", focus: "编辑式 Markdown 排版与暖调阅读主题", categories: [typography, color_surface], capture_mode: media}
+      - {name: "DaisyDisk", url: "https://daisydiskapp.com", focus: "旭日图磁盘可视化与流畅下钻动效", categories: [color_surface, motion], capture_mode: media, subtopic: data_viz}
+      - {name: "Flighty", url: "https://flighty.com", focus: "实况航班进度卡与等宽数字层级", categories: [card, typography], capture_mode: media}
+      - {name: "Granola", url: "https://granola.ai", focus: "克制会议笔记界面与底部胶囊状态变形", categories: [component, interaction], capture_mode: media}
+      - {name: "Zed", url: "https://zed.dev", focus: "极简高密度代码工作台与冷灰配色", categories: [color_surface, layout], capture_mode: media}
+      - {name: "Ghostty", url: "https://ghostty.org", focus: "原生终端标题栏融合与等宽排印美学", categories: [typography, color_surface], capture_mode: media}
+      - {name: "Klack", url: "https://tryklack.com", focus: "极致拟物微界面与物理质感细节", categories: [color_surface, component], capture_mode: media}
+      - {name: "Nova", url: "https://nova.app", focus: "原生 macOS 工具栏材质与侧栏图标语言", categories: [navigation, color_surface], capture_mode: media}
+      - {name: "MacMenuBar", url: "https://macmenubar.com", focus: "菜单栏微工具弹出面板灵感索引", categories: [navigation, component], capture_mode: media}

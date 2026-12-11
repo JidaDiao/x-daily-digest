@@ -13,7 +13,7 @@ import sys
 import zipfile
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
-from common import FAV, LIB, SITE, STORE, WWW, find_feed_template, find_themes_dir, load, materialize, qualifies, save, slug  # noqa: E402
+from common import FAV, LIB, SITE, STORE, WWW, find_feed_template, find_themes_dir, find_web_asset, load, materialize, qualifies, save, slug  # noqa: E402
 
 
 def title_of(p):
@@ -86,12 +86,42 @@ def main():
         tpl = f.read()
     themes = load_boot_themes()
     themes_json = json.dumps(themes, ensure_ascii=False).replace("</", "<\\/")
-    rendered = tpl.replace("/*THEMES_BOOT*/null", themes_json)
+
+    def _inject_boot_themes(text: str) -> str:
+        # 起止标记保证在 VPS 上对已渲染 HTML 原地重跑构建时仍可幂等更新皮肤
+        marked = f"/*THEMES_BOOT:START*/{themes_json}/*THEMES_BOOT:END*/"
+        if "/*THEMES_BOOT:START*/" in text and "/*THEMES_BOOT:END*/" in text:
+            return re.sub(
+                r"/\*THEMES_BOOT:START\*/.*?/\*THEMES_BOOT:END\*/",
+                lambda _: marked,
+                text,
+                count=1,
+                flags=re.S,
+            )
+        return text.replace("/*THEMES_BOOT*/null", marked, 1)
+
+    rendered = _inject_boot_themes(tpl)
     idx_path = os.path.join(WWW, "index.html")
     idx_tmp = f"{idx_path}.tmp.{pid}"
     with open(idx_tmp, "w", encoding="utf-8") as f:
         f.write(rendered)
     os.replace(idx_tmp, idx_path)
+
+    vault_tpl_path = find_web_asset("vault.html", __file__)
+    if vault_tpl_path:
+        with open(vault_tpl_path, encoding="utf-8") as vf:
+            vault_html = _inject_boot_themes(vf.read())
+        vp = os.path.join(WWW, "vault.html")
+        vp_tmp = f"{vp}.tmp.{pid}"
+        with open(vp_tmp, "w", encoding="utf-8") as vf:
+            vf.write(vault_html)
+        os.replace(vp_tmp, vp)
+
+    stage_js = find_web_asset("design-stage.js", __file__)
+    if stage_js:
+        dst_js = os.path.abspath(os.path.join(WWW, "design-stage.js"))
+        if os.path.abspath(stage_js) != dst_js:
+            shutil.copy2(stage_js, dst_js)
     print(f"built feed portal ({len(favs)} favorites, {len(themes)} boot themes)")
 
 

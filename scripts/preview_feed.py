@@ -20,10 +20,10 @@ PORTAL_BIN = ROOT / "src" / "daily-portal" / "bin"
 THEMES_DIR = ROOT / "src" / "daily-portal" / "web" / "themes"
 
 
-def _sample_items() -> list[dict]:
+def _sample_items(today: str | None = None) -> list[dict]:
     now = datetime.datetime.now(datetime.timezone.utc)
     iso = lambda h: (now - datetime.timedelta(hours=h)).isoformat()
-    today = (now + datetime.timedelta(hours=8)).date().isoformat()
+    today = today or (now + datetime.timedelta(hours=8)).date().isoformat()
     items: list[dict] = []
 
     # 1) 优先加载 local-data 中的真实近期 X / public 样本（若有）
@@ -113,25 +113,142 @@ def _sample_items() -> list[dict]:
          """<div class="demo"><style>.cc{width:240px;padding:18px;border-radius:18px;background:linear-gradient(155deg,#ffffff,#f3f4f8);border:1px solid rgba(0,0,0,.07);box-shadow:0 14px 30px -18px rgba(0,0,0,.22)}.ctag{display:inline-block;font-size:11px;padding:2px 8px;border-radius:999px;background:#eef2ff;color:#4f46e5;font-weight:600}</style><div class="cc"><span class="ctag">Design Spec</span><h4 style="margin:10px 0 4px;font-size:16px">2026 Feed Architecture</h4><p style="margin:0;font-size:12px;color:#6b7280">Clean · Tactile · Restraint</p></div></div>""",
          []),
     ]
+    cat_by_key = {
+        "dub-blur-pill": ("motion", {"mode": "dual_bakeoff", "spec_by": "grok", "winner": "grok", "scores": {"muse": 74, "grok": 88, "objective": 86, "final": 87}, "rounds": 2}),
+        "raycast-kbd": ("navigation", {"mode": "dual_critic", "spec_by": "grok", "winner": "grok", "scores": {"muse": 71, "grok": 84, "objective": 82, "final": 83}, "rounds": 2}),
+        "things-soft-card": ("card", {"mode": "dual_critic", "spec_by": "grok", "winner": "muse", "scores": {"muse": 85, "objective": 84, "final": 85}, "rounds": 1}),
+        "emil-drawer": ("interaction", {"mode": "dual_bakeoff", "spec_by": "grok", "winner": "merged", "scores": {"muse": 80, "grok": 83, "merged": 89, "objective": 87, "final": 88}, "rounds": 2}),
+        "alcove-notch": ("motion", {"mode": "dual_critic", "spec_by": "grok", "winner": "grok", "scores": {"muse": 69, "grok": 85, "objective": 84, "final": 85}, "rounds": 2}),
+        "linear-list": ("layout", {"mode": "muse_only", "degraded_reason": "grok_quota_exhausted", "spec_by": "muse", "winner": "muse", "scores": {"muse": 76, "objective": 79, "final": 77}, "rounds": 1}),
+        "apple-pill-tab": ("component", {"mode": "dual_critic", "spec_by": "grok", "winner": "muse", "scores": {"muse": 82, "objective": 85, "final": 83}, "rounds": 1}),
+        "vercel-status": ("component", {"mode": "dual_critic", "spec_by": "grok", "winner": "grok", "scores": {"muse": 75, "grok": 86, "objective": 88, "final": 87}, "rounds": 2}),
+        "cleanshot-bar": ("interaction", {"mode": "dual_critic", "spec_by": "grok", "winner": "grok", "scores": {"muse": 72, "grok": 84, "objective": 83, "final": 84}, "rounds": 2}),
+        "craft-card": ("card", {"mode": "dual_critic", "spec_by": "grok", "winner": "muse", "scores": {"muse": 81, "objective": 82, "final": 81}, "rounds": 1}),
+    }
     for idx, (kind, focus, key, name, url, why, demo_html, knobs) in enumerate(demo_specs):
+        cat, cmeta = cat_by_key.get(key, ("component", {}))
+        payload = {
+            "category": cat,
+            "demo_html": demo_html,
+            "knobs": knobs,
+            "code": f"/* {name} */\n{demo_html}",
+            "how": "直接在卡片内点击或切换体验交互",
+            "fresh": why,
+            "craft_meta": cmeta,
+            "stage_bg": "#111215" if key in ("alcove-notch", "cleanshot-bar") else "#f4f4f6",
+        }
+        if key in ("linear-list", "craft-card"):
+            payload["presentation"] = "hybrid"
+            payload["poster"] = f"/api/vault/media-file/{today}/linear-ref-00000001.png"
         items.append({
             "item_id": f"design:{today}:{key}",
             "channel": "design",
             "source": "design",
             "kind": kind,
             "focus": focus,
+            "category": cat,
             "title": name,
             "summary": why,
             "url": url,
             "author": name.split("·")[0].strip(),
             "topic": f"design:{kind.lower()}",
-            "tags": ["design", kind.lower(), focus],
+            "tags": ["design", kind.lower(), focus, cat],
             "base_score": 74.0 - idx,
-            "payload": {"demo_html": demo_html, "knobs": knobs, "code": demo_html, "how": "直接在卡片内操作交互", "fresh": why},
+            "payload": payload,
             "published_at": iso(idx + 1),
             "date": today,
         })
+
+    # 补充配色材质（palette）与字体排版（type_scale）原生展示卡
+    items.append({
+        "item_id": f"design:{today}:radix-editorial-palette",
+        "channel": "design",
+        "source": "design",
+        "kind": "Web",
+        "focus": "界面",
+        "category": "color_surface",
+        "title": "Warm Stone · 编辑纸本语义色板",
+        "summary": "低饱和暖石中性底配合高对比墨黑正文与克制赤陶强调色，轻点任意色块即可复制 HEX。",
+        "url": "https://www.radix-ui.com/colors",
+        "author": "Radix Colors",
+        "topic": "design:web",
+        "tags": ["palette", "editorial", "light"],
+        "base_score": 76.0,
+        "payload": {
+            "category": "color_surface",
+            "presentation": "demo",
+            "surface_tone": "light",
+            "motion_level": "none",
+            "design_principle": "用同一色相微偏移的 3 阶中性灰建立层级，仅把高饱和强调色保留给唯一主操作。",
+            "palette": [
+                {"name": "Canvas", "role": "bg", "hex": "#F5F1E8"},
+                {"name": "Paper", "role": "surface", "hex": "#FBF9F4"},
+                {"name": "Ink", "role": "fg", "hex": "#181715"},
+                {"name": "Slate", "role": "muted", "hex": "#5F5A52"},
+                {"name": "Vermilion", "role": "accent", "hex": "#B93822"},
+            ],
+            "params": ["正文对比度 15.8:1", "辅文对比度 6.2:1"],
+            "craft_meta": {"mode": "dual_review", "winner": "dual", "scores": {"final": 90}},
+        },
+        "published_at": iso(0.5),
+        "date": today,
+    })
+    items.append({
+        "item_id": f"design:{today}:typewolf-scale",
+        "channel": "design",
+        "source": "design",
+        "kind": "Web",
+        "focus": "界面",
+        "category": "typography",
+        "title": "Typewolf · 紧凑标题与等宽数据字阶",
+        "summary": "通过负字距加粗标题、舒适 1.6 行高正文与 tabular-nums 等宽注脚拉开三层清晰节奏。",
+        "url": "https://www.typewolf.com",
+        "author": "Typewolf",
+        "topic": "design:web",
+        "tags": ["typography", "scale", "hierarchy"],
+        "base_score": 75.0,
+        "payload": {
+            "category": "typography",
+            "presentation": "demo",
+            "surface_tone": "light",
+            "motion_level": "none",
+            "design_principle": "字号跨度配合字重与 tracking 同步收紧，避免仅靠加大字号制造生硬层次。",
+            "type_scale": [
+                {"label": "Display", "font": "SF Pro Display", "size": "28px", "weight": 700, "tracking": "-0.03em", "line_height": "1.15", "sample": "克制而锋利的层级"},
+                {"label": "Body", "font": "PingFang SC", "size": "15px", "weight": 400, "tracking": "0em", "line_height": "1.6", "sample": "正文保持 65ch 左右舒适栏宽，让视觉焦点停留在作品与数据本身。"},
+                {"label": "Caption", "font": "SF Mono", "size": "12px", "weight": 500, "tracking": "0.01em", "line_height": "1.3", "sample": "2026-12-12 · 280ms · 15.8:1"},
+            ],
+            "params": ["标题字距 -0.03em", "正文行高 1.6"],
+            "craft_meta": {"mode": "dual_review", "winner": "dual", "scores": {"final": 88}},
+        },
+        "published_at": iso(0.8),
+        "date": today,
+    })
     return items
+
+
+def _write_sample_png(path: Path, width: int = 360, height: int = 240) -> None:
+    import struct
+    import zlib
+    path.parent.mkdir(parents=True, exist_ok=True)
+    raw = bytearray()
+    for y in range(height):
+        raw.append(0)
+        for x in range(width):
+            in_card = 28 <= x <= width - 28 and 34 <= y <= height - 34
+            in_bar = in_card and y <= 62
+            if in_bar:
+                raw.extend((32, 34, 40))
+            elif in_card:
+                row_band = (y - 78) % 34 < 22 and 46 <= x <= width - 46 and y >= 78 and y <= height - 52
+                raw.extend((26, 28, 34) if row_band else (18, 20, 25))
+            else:
+                raw.extend((12, 13, 17))
+    def _chunk(tag: bytes, data: bytes) -> bytes:
+        return struct.pack(">I", len(data)) + tag + data + struct.pack(">I", zlib.crc32(tag + data) & 0xFFFFFFFF)
+    ihdr = struct.pack(">IIBBBBB", width, height, 8, 2, 0, 0, 0)
+    png = b"\x89PNG\r\n\x1a\n" + _chunk(b"IHDR", ihdr) + _chunk(b"IDAT", zlib.compress(bytes(raw), 6)) + _chunk(b"IEND", b"")
+    path.write_bytes(png)
 
 
 def setup_preview_env(tmp_dir: Path, port: int) -> dict:
@@ -152,13 +269,41 @@ def setup_preview_env(tmp_dir: Path, port: int) -> dict:
 
     if str(PORTAL_BIN) not in sys.path:
         sys.path.insert(0, str(PORTAL_BIN))
+    import design_collab  # noqa
+    import design_vault  # noqa
     import prefs  # noqa
+
+    today = datetime.datetime.now(datetime.timezone(datetime.timedelta(hours=8))).date().isoformat()
+    _write_sample_png(data_dir / "design-media" / today / "linear-ref-00000001.png")
 
     c = prefs.connect(str(db_path))
     try:
         for p in sorted(THEMES_DIR.glob("*.json")):
             prefs.save_weekly_theme(c, json.loads(p.read_text(encoding="utf-8")), strict=False)
-        res = prefs.ingest_feed_items(c, _sample_items())
+        res = prefs.ingest_feed_items(c, _sample_items(today))
+        # 预设若干收藏、拆解原子件、poor_repro 待重做与回避样本，方便直接验收 /vault.html
+        for slug_k in ("dub-blur-pill", "things-soft-card", "emil-drawer", "radix-editorial-palette", "typewolf-scale"):
+            prefs.add_signal(c, {"source_type": "design", "action": "fav", "item_id": f"design:{today}:{slug_k}", "title": slug_k}, commit=False)
+        prefs.add_signal(c, {"source_type": "design", "action": "dislike", "item_id": f"design:{today}:linear-list", "title": "Linear", "meta": {"reasons": ["poor_repro"]}}, commit=False)
+        prefs.add_signal(c, {"source_type": "design", "action": "dislike", "item_id": f"design:{today}:cleanshot-bar", "title": "CleanShot X", "meta": {"reasons": ["style_mismatch"]}}, commit=False)
+        design_vault.apply_enrichment(c, [{
+            "element_id": f"design:{today}:things-soft-card",
+            "category": "card",
+            "design_principle": "用三层递进低透明阴影模拟自然漫反射，无需粗描边即可拉开卡面层次。",
+            "retrieval_queries": ["浅色任务卡片柔影层次", "soft layered shadow task card"],
+            "adapt_notes": "深色主题下改用 1px 浅色内高光描边替代外投影。",
+            "atoms": [
+                {"title": "三层低透明叠加柔影", "atom_role": "surface", "category": "color_surface", "design_principle": "接触影 + 漫射影 + 环境影分离控制锐度。", "css": "box-shadow: 0 1px 2px rgba(0,0,0,.04), 0 6px 16px rgba(0,0,0,.06), 0 18px 32px -12px rgba(0,0,0,.08);"},
+                {"title": "弹性缓出曲线", "atom_role": "motion", "category": "motion", "design_principle": "快起长收让勾选与展开利落不拖沓。", "css": "transition: transform 240ms cubic-bezier(.22,1,.36,1);"},
+            ],
+        }], default_by="dual", commit=False)
+        prefs.remember(c, "勿用高饱和彩虹筛选胶囊，保持中性克制胶囊（选中反白）。", polarity="avoid", scope="design", key="preview-neutral-pills")
+        j = design_collab.create_or_update_job(c, {"task_type": "design_craft", "target_id": f"design:{today}:dub-blur-pill", "requested_strategy": "dual_critic", "evidence": {"category": "motion"}}, commit=False)
+        design_collab.submit_stage(c, j["job_id"], "muse_draft", "muse", {"demo_html": "<style></style>"}, commit=False)
+        design_collab.submit_stage(c, j["job_id"], "metrics", "system", {"candidate": "muse", "hard_pass": True, "objective_score": 86}, commit=False)
+        design_collab.submit_stage(c, j["job_id"], "grok_critic", "grok", {"candidate": "muse", "scores": {k: 8.8 for k in design_collab.RUBRIC_WEIGHTS}}, commit=False)
+        design_collab.submit_stage(c, j["job_id"], "finalize", "system", {"category": "motion"}, commit=False)
+        c.commit()
     finally:
         c.close()
     return {"db": str(db_path), "ingest": res}
@@ -173,6 +318,7 @@ def main():
     info = setup_preview_env(tmp, args.port)
     import api  # noqa
     print(f"预览服务已启动: http://127.0.0.1:{args.port}/")
+    print(f"设计收藏馆入口: http://127.0.0.1:{args.port}/vault.html")
     print(f"临时数据库: {info['db']} | 已灌入样本: {info['ingest']}")
     print("按 Ctrl+C 停止并清理临时目录")
     try:

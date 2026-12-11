@@ -355,7 +355,7 @@ class PrefsV6Integration(unittest.TestCase):
                 rows = c1.execute("SELECT * FROM signals").fetchall()
                 self.assertEqual(len(rows), 1)
                 self.assertEqual(rows[0]["item_id"], "x:99")
-                self.assertEqual(json.loads(c1.execute("SELECT v FROM config WHERE k='schema_version'").fetchone()[0]), 6)
+                self.assertEqual(json.loads(c1.execute("SELECT v FROM config WHERE k='schema_version'").fetchone()[0]), prefs.SCHEMA_VERSION)
                 # 新动作 unvote 和新来源 ai 可直接写入
                 r = prefs.add_signal(c1, {"source_type": "ai", "action": "unvote", "item_id": "ai:post-1", "title": "test"})
                 self.assertIn("id", r)

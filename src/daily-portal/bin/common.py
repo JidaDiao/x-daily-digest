@@ -37,23 +37,24 @@ def find_themes_dir(base_file=None):
     return None
 
 
-def find_feed_template(base_file=None):
+def find_web_asset(filename, base_file=None):
     here = os.path.dirname(os.path.abspath(base_file or __file__))
-    cands = []
-    env = os.environ.get("DAILY_FEED_TEMPLATE")
-    if env:
-        cands.append(env)
-    cands.extend([
-        os.path.abspath(os.path.join(here, "..", "web", "feed.html")),
-        os.path.abspath(os.path.join(here, "..", "www", "feed.html")),
-        os.path.abspath(os.path.join(here, "feed.html")),
-        os.path.abspath(os.path.join(WWW, "feed.html")),
-        os.path.abspath(os.path.join(here, "portal.html")),
-    ])
-    for p in cands:
+    for p in (
+        os.path.abspath(os.path.join(here, "..", "web", filename)),
+        os.path.abspath(os.path.join(here, "..", "www", filename)),
+        os.path.abspath(os.path.join(here, filename)),
+        os.path.abspath(os.path.join(WWW, filename)),
+    ):
         if p and os.path.isfile(p):
             return p
     return None
+
+
+def find_feed_template(base_file=None):
+    env = os.environ.get("DAILY_FEED_TEMPLATE")
+    if env and os.path.isfile(env):
+        return env
+    return find_web_asset("feed.html", base_file) or find_web_asset("portal.html", base_file)
 
 def slug(date, site):
     a = re.sub(r"[^a-z0-9]+", "-", site.lower()).strip("-")[:40] or "item"

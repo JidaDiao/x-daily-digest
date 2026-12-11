@@ -19,9 +19,22 @@
 from __future__ import annotations
 
 import json
+import os
 import re
+import sys
 from datetime import datetime, timezone
 from urllib.parse import urlparse
+
+try:
+    import design_synonyms as _dsyn
+except ImportError:
+    _here = os.path.dirname(os.path.abspath(__file__))
+    if _here not in sys.path:
+        sys.path.insert(0, _here)
+    try:
+        import design_synonyms as _dsyn
+    except ImportError:
+        _dsyn = None
 
 BROAD = {
     "ai", "llm", "agent", "agents", "model", "models", "gpt",
@@ -73,6 +86,7 @@ DISLIKE_REASONS = {
     "not_interested": "不关心这方向",
     "author_mute": "少推这作者",
     # 设计页专属负原因
+    "poor_repro": "复刻失真（仅隐藏，不降权原设计）",
     "generic": "太常规",
     "too_flashy": "太花哨/太AI",
     "weak_ux": "交互没新意",
@@ -87,10 +101,13 @@ LIKE_REASONS = {
     "great_ui": "视觉高级",
     "great_motion": "微动效好",
     "great_card": "卡片好看",
+    "great_color": "配色高级",
+    "great_type": "排版好看",
+    "great_layout": "版式舒服",
 }
 
 AUTHOR_PREFIXES = ("x:@", "site:", "feed:", "repo:", "design_site:", "hf:")
-TOPIC_PREFIXES = ("kw:", "sub:", "design_tag:", "hffam:")
+TOPIC_PREFIXES = ("kw:", "sub:", "design_tag:", "design_category:", "hffam:")
 
 # 动作 → 学习侧（None = 不参与钥匙学习）
 ACTION_SIDE = {
@@ -164,15 +181,26 @@ def item_keys(card: dict) -> list[str]:
         bs = _norm_design_slug(brand)
         if bs:
             keys.add(f"design_site:{bs}")
-        kind = str(card.get("kind") or "").lower().strip()
+        kind = str(card.get("kind") or card.get("platform") or "").lower().strip()
         if not kind and topic.startswith("design:"):
             kind = topic.split(":", 1)[1].lower().strip()
+        kind = {
+            "ios": "app", "iphone": "app", "ipad": "app", "mobile": "app",
+            "mac": "macos", "osx": "macos", "desktop": "macos",
+        }.get(kind, kind)
         if kind in ("web", "macos", "app"):
             keys.add(f"design_kind:{kind}")
         focus = str(card.get("focus") or "").strip()
         if focus:
-            fmap = {"交互": "ix", "界面": "ui", "兼具": "both"}.get(focus, focus.lower())
+            fkey = focus.lower() if focus.isascii() else focus
+            fmap = {"交互": "ix", "interaction": "ix", "界面": "ui", "visual": "ui", "兼具": "both"}.get(fkey, focus.lower())
             keys.add(f"design_focus:{fmap}")
+        payload = card.get("payload") if isinstance(card.get("payload"), dict) else {}
+        cat = str(card.get("category") or payload.get("category") or "").strip().lower().replace("-", "_").replace(" ", "_")
+        if cat:
+            if _dsyn is not None:
+                cat = _dsyn.TYPE_TO_CATEGORY.get(cat, cat)
+            keys.add(f"design_category:{cat}")
 
     m = re.match(r"^https?://github\.com/([\w.-]+)/([\w.-]+)", url, re.I)
     if m:
@@ -393,6 +421,7 @@ def signal_to_card(row) -> dict:
         "title": r.get("title") or "",
         "kind": meta.get("kind") or r.get("kind") or "",
         "focus": meta.get("focus") or r.get("focus") or "",
+        "category": meta.get("category") or r.get("category") or "",
         "entities": meta.get("entities") or r.get("entities") or [],
         "keywords": [],
     }
@@ -417,7 +446,7 @@ def _apply_reasons(side: str, keys: list[str], base_weight: float, reasons: list
 
     author_keys = [k for k in keys if k.startswith(AUTHOR_PREFIXES)]
     topic_keys = [k for k in keys if k.startswith(TOPIC_PREFIXES)]
-    design_style_keys = [k for k in keys if k.startswith(("design_site:", "design_tag:", "design_kind:", "design_focus:"))]
+    design_style_keys = [k for k in keys if k.startswith(("design_site:", "design_tag:", "design_kind:", "design_focus:", "design_category:"))]
 
     if side in ("disliked", "trashed"):
         for r in reasons:
@@ -477,17 +506,22 @@ def collapse_vote_signals(rows) -> list[dict]:
         if not iid:
             continue
         if act in ("like", "dislike", "unvote"):
-            latest_vote_idx[iid] = idx
-            latest_vote_action[iid] = act
             if act == "unvote":
-                vote_reasons_by_item.pop(iid, None)
-                if meta.get("target") == "rate" or not active_vote.get(iid):
+                t_all = meta.get("target") == "all"
+                clear_vote = t_all or meta.get("target") != "rate"
+                if t_all or meta.get("target") == "rate" or not active_vote.get(iid):
                     latest_rate_idx.pop(iid, None)
                     rate_reasons_by_item.pop(iid, None)
                     prev_rate_pol.pop(iid, None)
-                active_vote[iid] = None
-                prev_vote_action[iid] = "unvote"
+                if clear_vote:
+                    latest_vote_idx[iid] = idx
+                    latest_vote_action[iid] = act
+                    vote_reasons_by_item.pop(iid, None)
+                    active_vote[iid] = None
+                    prev_vote_action[iid] = "unvote"
             else:
+                latest_vote_idx[iid] = idx
+                latest_vote_action[iid] = act
                 if prev_vote_action.get(iid) and prev_vote_action[iid] != act:
                     vote_reasons_by_item.pop(iid, None)
                 if "reasons" in meta:
@@ -564,6 +598,11 @@ def signal_event(row) -> tuple[str, dict] | None:
     weight = None
     side = None
     reasons = [str(x).strip() for x in (meta.get("reasons") or []) if str(x).strip()]
+    # 仅标记「复刻失真」时只隐藏该卡片，绝不降权原站点/标签/品类偏好
+    if action == "dislike" and reasons and set(reasons) == {"poor_repro"}:
+        return None
+    if action == "comment" and meta.get("vote") != "like" and reasons and set(reasons) == {"poor_repro"}:
+        return None
 
     if action == "rate":
         val = r.get("value")
