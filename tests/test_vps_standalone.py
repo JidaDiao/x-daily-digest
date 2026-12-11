@@ -24,13 +24,14 @@ class VpsStandaloneSmokeTests(unittest.TestCase):
             d.mkdir(parents=True, exist_ok=True)
 
         # 仅复制部署到 VPS /srv/daily/ 的独立脚本，不复制 src/dd_common 与 ../web/
-        for name in ("api.py", "build.py", "common.py", "design_embed.py", "design_synonyms.py", "design_vault.py", "feed_ranker.py", "learning.py", "prefs.py"):
+        for name in ("api.py", "build.py", "common.py", "design_collab.py", "design_embed.py", "design_synonyms.py", "design_vault.py", "feed_ranker.py", "learning.py", "prefs.py"):
             shutil.copy2(ROOT / "src" / "daily-portal" / "bin" / name, self.bin_dir / name)
         shutil.copy2(ROOT / "src" / "digests" / "lib" / "pref-summary.py", self.bin_dir / "pref-summary.py")
         shutil.copy2(ROOT / "src" / "daily-portal" / "collectors" / "collect.py", self.bin_dir / "collect.py")
         shutil.copy2(ROOT / "src" / "digests" / "lib" / "score.py", self.bin_dir / "score.py")
 
-        shutil.copy2(ROOT / "src" / "daily-portal" / "web" / "feed.html", self.www_dir / "feed.html")
+        for wname in ("feed.html", "vault.html", "design-stage.js"):
+            shutil.copy2(ROOT / "src" / "daily-portal" / "web" / wname, self.www_dir / wname)
         for tp in (ROOT / "src" / "daily-portal" / "web" / "themes").glob("*.json"):
             shutil.copy2(tp, self.www_dir / "themes" / tp.name)
         shutil.copy2(ROOT / "src" / "daily-portal" / "etc" / "sources.yaml", self.etc_dir / "sources.yaml")

@@ -159,9 +159,9 @@ class DesignBuildTests(unittest.TestCase):
         for i in range(2, 11):
             _make_block(self.blocks, i, "Web", "交互" if i <= 5 else "界面", f"ok{i}", f"Ok {i}", f"https://ok{i}.test")
 
-        # 从 self.tmp 目录用相对路径调用 build.py + --record-history + --export-feed
+        # 从 self.tmp 目录用相对路径调用 build.py（v4 规则窗口）+ --record-history + --export-feed
         cmd = [
-            sys.executable, str(BUILD_PY), "2026-12-12",
+            sys.executable, str(BUILD_PY), "2026-12-11",
             "--blocks", "blocks",
             "--out", "rel-out.html",
             "--export-feed", "rel-feed.json",

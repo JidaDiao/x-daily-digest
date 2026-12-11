@@ -550,6 +550,19 @@ class DesignVaultTests(unittest.TestCase):
             self.assertEqual([x["element_id"] for x in res["items"]], ["atom:rare-65"])
             empty_res = dv.search_elements(c, pattern="nonexistent-pattern", query="胶囊", limit=5)
             self.assertEqual(empty_res["mode"], "empty")
+
+            # avoid_guardrails 仅纳设计域记忆，排除资讯类 scope='item'（note:x:/note:blog:/note:gh:）
+            c.execute("INSERT INTO memories(text, polarity, scope, key, status, source) VALUES('不要用霓虹胶囊','avoid','design','h:design-rule','active','manual')")
+            c.execute("INSERT INTO memories(text, polarity, scope, key, status, source) VALUES('设计条目太吵','avoid','item','note:design:2026-12-10:noisy','active','manual')")
+            c.execute("INSERT INTO memories(text, polarity, scope, key, status, source) VALUES('不喜欢某胶囊新闻','avoid','item','note:x:12345','active','manual')")
+            c.commit()
+            rules = dv.catalog(c)["avoid_guardrails"]["manual_rules"]
+            self.assertIn("不要用霓虹胶囊", rules)
+            self.assertIn("设计条目太吵", rules)
+            self.assertNotIn("不喜欢某胶囊新闻", rules)
+            av_texts = [a.get("avoid_reason", "") for a in dv.search_elements(c, pattern="nonexistent-pattern", query="胶囊")["avoid_matches"]]
+            self.assertIn("不要用霓虹胶囊", av_texts)
+            self.assertNotIn("不喜欢某胶囊新闻", av_texts)
         finally:
             c.close()
 
