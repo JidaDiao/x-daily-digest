@@ -19,6 +19,7 @@
 from __future__ import annotations
 
 import json
+import math
 import os
 import re
 import sys
@@ -78,6 +79,10 @@ BOOST_CAP = 0.65
 DISLIKE_WEIGHT = 0.85
 TRASH_WEIGHT = 1.2
 LIKE_WEIGHT = 1.0
+IMPLICIT_ITEM_CAP = 1.05
+MAX_DURATION_MS = 600_000
+IMPLICIT_POSITIVE = ("dwell", "open", "interact")
+IMPLICIT_ACTIONS = IMPLICIT_POSITIVE + ("quick_skip",)
 
 # 结构化原因配置
 DISLIKE_REASONS = {
@@ -113,7 +118,7 @@ TOPIC_PREFIXES = ("kw:", "sub:", "design_tag:", "design_category:", "hffam:")
 ACTION_SIDE = {
     "dislike": ("penalty", DISLIKE_WEIGHT),
     "unfav": ("penalty", TRASH_WEIGHT),
-    "quick_skip": ("penalty", 0.15),
+    "quick_skip": ("penalty", 0.18),
     "like": ("boost", LIKE_WEIGHT),
     "fav": ("boost", LIKE_WEIGHT),
     "star": ("boost", LIKE_WEIGHT),
@@ -123,7 +128,7 @@ ACTION_SIDE = {
     "submit": ("boost", 0.8),
     "dwell": ("boost", 0.35),
     "interact": ("boost", 0.55),
-    "open": ("boost", 0.30),
+    "open": ("boost", 0.42),
     # dismiss/skip/read/unvote/comment(单独处理)/rate(单独) → 见 signal_event
     "dismiss": None,
     "skip": None,
@@ -374,12 +379,7 @@ def signal_to_card(row) -> dict:
             tags = json.loads(tags)
         except Exception:
             tags = []
-    meta = r.get("meta") or {}
-    if isinstance(meta, str):
-        try:
-            meta = json.loads(meta)
-        except Exception:
-            meta = {}
+    meta = _parse_meta(r)
     st = (r.get("source_type") or "").lower()
     author = r.get("author") or ""
     url = r.get("item_url") or r.get("url") or ""
@@ -431,10 +431,49 @@ def _parse_meta(r: dict) -> dict:
     meta = r.get("meta") or {}
     if isinstance(meta, str):
         try:
-            return json.loads(meta)
+            meta = json.loads(meta)
         except Exception:
             return {}
     return meta if isinstance(meta, dict) else {}
+
+
+def bounded_metric(value, maximum: int) -> int | float | None:
+    """浏览器上报和历史信号共用。缺失或非法数值不等同于实测 0。"""
+    if type(value) not in (int, float) or (isinstance(value, float) and not math.isfinite(value)):
+        return None
+    return max(0, min(maximum, value))
+
+
+def _implicit_weight(action: str, meta: dict) -> float:
+    """单个隐式信号的原始权重，方向由 ACTION_SIDE 决定。"""
+    if action == "dwell":
+        ms = bounded_metric(meta.get("dwell_ms"), MAX_DURATION_MS)
+        if ms is None:
+            return ACTION_SIDE[action][1]
+        if ms < 4000:
+            weight = 0.15
+        elif ms < 8000:
+            weight = 0.25 + 0.13 * (ms - 4000) / 4000
+        elif ms < 18000:
+            weight = 0.38 + 0.20 * (ms - 8000) / 10000
+        elif ms < 45000:
+            weight = 0.58 + 0.20 * (ms - 18000) / 27000
+        else:
+            weight = 0.78
+        if (bounded_metric(meta.get("scroll_depth"), 1) or 0) >= 0.5:
+            weight += 0.08
+        return min(0.82, weight)
+    if action == "open":
+        ms = bounded_metric(meta.get("external_ms"), MAX_DURATION_MS)
+        if ms is not None and ms >= 8000:
+            return 0.62 + 0.18 * min(1, (ms - 8000) / 52000)
+    if action == "interact":
+        tool = meta.get("tool")
+        if tool in ("expand_summary", "expand_note", "zoom_image", "card_scroll", "detail_click"):
+            return 0.32
+        if tool in ("copy_ai", "palette_copy"):
+            return 0.82
+    return ACTION_SIDE[action][1]
 
 
 def _apply_reasons(side: str, keys: list[str], base_weight: float, reasons: list[str]) -> tuple[dict[str, float], set[str]]:
@@ -482,7 +521,8 @@ def collapse_vote_signals(rows) -> list[dict]:
     - 改票方向（like <-> dislike）或 meta 显式传 "reasons"（含 []）时直接覆盖/清空 vote_reasons
     - rate 与 vote_reasons 彻底分离（独立维护 rate_reasons_by_item）
     - comment 纳入归并：若同 item_id 已有 like/dislike/unvote 记录，则 comment 不再产生独立赞踩权重
-    - fav/unfav 按 item_id 仅保留最新；隐式信号（dwell / interact / open / quick_skip）按 (item_id, action) 仅留最新 1 条
+    - fav/unfav 按 item_id 仅保留最新。正互动取消之前的 quick_skip
+    - 隐式正向按 (item_id, action) 留最新一条，显式票优先，其余按单条上限分配权重
     """
     raw = [dict(r) for r in rows]
     latest_vote_idx: dict[str, int] = {}
@@ -493,7 +533,8 @@ def collapse_vote_signals(rows) -> list[dict]:
     latest_rate_idx: dict[str, int] = {}
     prev_rate_pol: dict[str, str] = {}
     latest_comment_vote_idx: dict[str, int] = {}
-    latest_implicit_idx: dict[tuple[str, str], int] = {}
+    latest_positive: dict[str, dict[str, int]] = {}
+    latest_skip: dict[str, int] = {}
     vote_reasons_by_item: dict[str, list[str]] = {}
     rate_reasons_by_item: dict[str, list[str]] = {}
 
@@ -503,8 +544,12 @@ def collapse_vote_signals(rows) -> list[dict]:
             continue
         iid = r.get("item_id")
         act = r.get("action")
+        if act in IMPLICIT_ACTIONS:
+            r["meta"] = meta  # 同一行后续归并、计分和生成简报时复用解析结果
         if not iid:
             continue
+        if act in IMPLICIT_POSITIVE or act in ("like", "fav") or (act == "rate" and (r.get("value") or 0) >= 4):
+            latest_skip.pop(iid, None)
         if act in ("like", "dislike", "unvote"):
             if act == "unvote":
                 t_all = meta.get("target") == "all"
@@ -546,8 +591,24 @@ def collapse_vote_signals(rows) -> list[dict]:
         elif act == "comment":
             if meta.get("vote") in ("like", "dislike") or meta.get("reasons"):
                 latest_comment_vote_idx[iid] = idx
-        elif act in ("dwell", "interact", "open", "quick_skip"):
-            latest_implicit_idx[(iid, act)] = idx
+        elif act in IMPLICIT_POSITIVE:
+            latest_positive.setdefault(iid, {})[act] = idx
+        elif act == "quick_skip":
+            latest_skip[iid] = idx
+
+    # 等撤票和改票全部处理完再决定是否计分。权重只放在内存行上，不信任客户端 meta。
+    implicit_weights: dict[int, float] = {}
+    for iid, indices in latest_positive.items():
+        fav_idx = latest_fav_idx.get(iid)
+        if active_vote.get(iid) or prev_rate_pol.get(iid) in ("neg", "pos"):
+            continue
+        if fav_idx is not None and raw[fav_idx]["action"] == "fav":
+            continue
+        weighted = [(_implicit_weight(act, raw[i]["meta"]), i) for act, i in indices.items()]
+        remaining = IMPLICIT_ITEM_CAP
+        for rank, (weight, i) in enumerate(sorted(weighted, reverse=True)):
+            implicit_weights[i] = min(remaining, weight if rank == 0 else 0.4 * weight)
+            remaining -= implicit_weights[i]
 
     kept: list[dict] = []
     for idx, r in enumerate(raw):
@@ -580,7 +641,11 @@ def collapse_vote_signals(rows) -> list[dict]:
                     new_meta = {k: v for k, v in meta.items() if k != "reasons"}
                     new_meta["_vote_superseded"] = True
                     r["meta"] = new_meta
-            elif act in ("dwell", "interact", "open", "quick_skip") and latest_implicit_idx.get((iid, act)) != idx:
+            elif act in IMPLICIT_POSITIVE:
+                if idx not in implicit_weights:
+                    continue
+                r["_implicit_weight"] = implicit_weights[idx]
+            elif act == "quick_skip" and latest_skip.get(iid) != idx:
                 continue
         kept.append(r)
     return kept
@@ -597,7 +662,10 @@ def signal_event(row) -> tuple[str, dict] | None:
     side_w = ACTION_SIDE.get(action, None)
     weight = None
     side = None
-    reasons = [str(x).strip() for x in (meta.get("reasons") or []) if str(x).strip()]
+    # 原因加权只用于显式反馈，避免历史记录中的原因绕过隐式信号上限。
+    reasons = [] if action in IMPLICIT_ACTIONS else [
+        str(x).strip() for x in (meta.get("reasons") or []) if str(x).strip()
+    ]
     # 仅标记「复刻失真」时只隐藏该卡片，绝不降权原站点/标签/品类偏好
     if action == "dislike" and reasons and set(reasons) == {"poor_repro"}:
         return None
@@ -637,6 +705,10 @@ def signal_event(row) -> tuple[str, dict] | None:
         side = {"penalty": "disliked", "boost": "liked"}[side_name]
         if action == "unfav":
             side = "trashed"
+        elif action in IMPLICIT_ACTIONS:
+            weight = r["_implicit_weight"] if "_implicit_weight" in r else _implicit_weight(action, meta)
+            if not weight:
+                return None
 
     card = signal_to_card(r)
     keys = item_keys(card)

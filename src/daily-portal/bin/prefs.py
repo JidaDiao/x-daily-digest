@@ -52,9 +52,10 @@ ACTIONS = (
 POLARITY = ("like", "avoid", "neutral")
 W = {
     "like": 1.0, "dislike": -1.0, "unvote": 0.0, "fav": 1.5, "unfav": -1.5,
-    "read": 0.2, "open": 0.35, "skip": -0.3, "star": 1.0, "bookmark": 1.5,
+    "read": 0.2, "skip": -0.3, "star": 1.0, "bookmark": 1.5,
     "submit": 0.8, "comment": 0.5, "follow": 1.0, "upvote": 0.7, "dismiss": 0.0,
-    "dwell": 0.35, "interact": 0.55, "quick_skip": -0.15,
+    **{action: learning.ACTION_SIDE[action][1] for action in learning.IMPLICIT_POSITIVE},
+    "quick_skip": -learning.ACTION_SIDE["quick_skip"][1],
 }
 DEDUP = re.compile(r"^[a-z0-9_-]{1,20}:[a-z_-]{1,20}:[^\s]{1,200}$")
 SCHEMA_VERSION = 7
@@ -420,18 +421,14 @@ def add_signal(c, d, dedup_key=None, commit=True):
         "VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
         row,
     )
-    # 同步维护曝光/停留表 user_impressions
-    if iid and not meta.get("test") and not meta.get("candidate"):
-        dwell_ms = meta.get("dwell_ms")
-        dwell_val = int(dwell_ms) if isinstance(dwell_ms, (int, float)) and dwell_ms > 0 else 0
-        if act in ("dwell", "read", "like", "dislike", "fav", "rate", "comment"):
-            record_impression(c, iid, dwell_ms=dwell_val, seen_delta=1, commit=False)
-        elif act == "open":
-            record_impression(c, iid, dwell_ms=dwell_val, opened=True, seen_delta=1, commit=False)
-        elif act == "interact":
-            record_impression(c, iid, dwell_ms=dwell_val, interacted=True, seen_delta=1, commit=False)
-        elif act == "quick_skip":
-            record_impression(c, iid, dwell_ms=dwell_val, quick_skipped=True, seen_delta=1, commit=False)
+    # 重试命中 dedup_key 时流水未写入，曝光也不能重复累加。
+    if cur.rowcount and iid and not meta.get("test") and not meta.get("candidate"):
+        if act in learning.IMPLICIT_ACTIONS or act in ("read", "like", "dislike", "fav", "rate", "comment"):
+            record_impression(
+                c, iid, dwell_ms=learning.bounded_metric(meta.get("dwell_ms"), learning.MAX_DURATION_MS) or 0,
+                opened=act == "open", interacted=act == "interact", quick_skipped=act == "quick_skip",
+                checkpoint=meta.get("checkpoint") is True, commit=False,
+            )
 
     # 同步刷新 Design Vault 中对应条目的收藏/评分/短评状态
     if cur.rowcount and st == "design" and iid and not meta.get("test") and not meta.get("candidate") and act in ("fav", "unfav", "rate", "unvote", "like", "dislike", "comment"):
@@ -451,26 +448,30 @@ def record_impression(
     quick_skipped: bool = False,
     seen_delta: int = 1,
     commit: bool = True,
+    *,
+    checkpoint: bool = False,
 ):
     if not item_id:
         return
     t = now()
-    dwell_ms = max(0, min(600_000, int(dwell_ms or 0)))
-    c.execute(
-        """INSERT INTO user_impressions(item_id,seen_count,first_seen_at,last_seen_at,max_dwell_ms,opened,interacted,quick_skipped)
-        VALUES(?,?,?,?,?,?,?,?)
-        ON CONFLICT(item_id) DO UPDATE SET
-          seen_count = user_impressions.seen_count + ?,
+    dwell_ms = max(0, min(learning.MAX_DURATION_MS, int(dwell_ms or 0)))
+    # 首次 checkpoint 也记一次曝光。原子 UPSERT 在已有记录上仅推进最大停留时间。
+    updates = "max_dwell_ms = max(user_impressions.max_dwell_ms, excluded.max_dwell_ms)"
+    if not checkpoint:
+        updates += """,
+          seen_count = user_impressions.seen_count + excluded.seen_count,
           last_seen_at = excluded.last_seen_at,
-          max_dwell_ms = max(user_impressions.max_dwell_ms, excluded.max_dwell_ms),
           opened = max(user_impressions.opened, excluded.opened),
           interacted = max(user_impressions.interacted, excluded.interacted),
           quick_skipped = CASE WHEN excluded.opened=1 OR excluded.interacted=1 OR excluded.max_dwell_ms>=4000
-                               THEN 0 ELSE max(user_impressions.quick_skipped, excluded.quick_skipped) END""",
+                               THEN 0 ELSE max(user_impressions.quick_skipped, excluded.quick_skipped) END"""
+    c.execute(
+        """INSERT INTO user_impressions(item_id,seen_count,first_seen_at,last_seen_at,max_dwell_ms,opened,interacted,quick_skipped)
+        VALUES(?,?,?,?,?,?,?,?)
+        ON CONFLICT(item_id) DO UPDATE SET """ + updates,
         (
             item_id, max(0, seen_delta), t, t, dwell_ms,
             1 if opened else 0, 1 if interacted else 0, 1 if quick_skipped else 0,
-            max(0, seen_delta),
         ),
     )
     if commit:
@@ -1053,29 +1054,72 @@ def get_item_states(c, item_ids: list[str] | None = None, date: str | None = Non
     return states
 
 
+def _implicit_summary(rows, overrides) -> dict:
+    """归并后每条内容的同类行为只计一次，钥匙按不同内容数排名。"""
+    counts = dict.fromkeys(learning.IMPLICIT_ACTIONS, 0)
+    durations = []
+    engaged: dict[str, set[str]] = {}
+    skipped: dict[str, set[str]] = {}
+    for r in rows:
+        action = r["action"]
+        if action not in counts:
+            continue
+        meta = learning._parse_meta(r)
+        if meta.get("candidate"):
+            continue
+        counts[action] += 1
+        if action == "dwell":
+            ms = learning.bounded_metric(meta.get("dwell_ms"), learning.MAX_DURATION_MS)
+            if ms is not None:
+                durations.append(ms)
+        if not r["item_id"]:
+            continue
+        is_skip = action == "quick_skip"
+        items = skipped if is_skip else engaged
+        for key in learning.item_keys(learning.signal_to_card(r)):
+            cleared = overrides.get(key if is_skip else "+" + key)
+            if cleared and learning._ts_ms(r["occurred_at"] or r["ts"]) <= cleared:
+                continue
+            items.setdefault(key, set()).add(r["item_id"])
+
+    def top_keys(items, minimum):
+        ranked = sorted(items, key=lambda k: (-len(items[k]), k))
+        return [{"key": k, "count": len(items[k])} for k in ranked[:10] if len(items[k]) >= minimum]
+
+    return {
+        "dwell_count": counts["dwell"],
+        "avg_dwell_ms": round(sum(durations) / len(durations)) if durations else 0,
+        "open_count": counts["open"],
+        "interact_count": counts["interact"],
+        "quick_skip_count": counts["quick_skip"],
+        "top_engaged_keys": top_keys(engaged, 1),
+        "top_skipped_keys": top_keys(skipped, 2),
+    }
+
+
 def preference_brief(c, days: int = 30) -> dict:
     """为 Muse 与离线打分器生成紧凑、结构化的用户偏好上下文。"""
-    since = (datetime.datetime.now(datetime.timezone.utc) - datetime.timedelta(days=days)).strftime("%Y-%m-%dT%H:%M:%SZ")
-    fb = feedback_from_db(c)
+    asof = datetime.datetime.now(datetime.timezone.utc)
+    since = asof - datetime.timedelta(days=days)
+    # 与实时重排共享全量归并结果，避免窗口外的有效票失效或高频上报挤掉窗口内的信号。
+    rows = _collapsed_signals(c, asof)
+    fb = _feedback_from_rows(c, rows, asof)
+    recent = [r for r in rows if _parse_ts(r["occurred_at"] or r["ts"]) >= since]
     manual = [
         {"id": r["id"], "polarity": r["polarity"], "scope": r["scope"], "key": r["key"], "text": r["text"]}
         for r in c.execute(
             "SELECT id,polarity,scope,key,text FROM memories WHERE source='manual' AND status='active' AND invalid_at IS NULL ORDER BY id DESC LIMIT 40"
         )
     ]
-    raw_rows = c.execute(
-        "SELECT id, item_id, item_url, source_type, action, value, title, author, meta, ts, coalesce(occurred_at,ts) AS occ "
-        "FROM signals WHERE coalesce(occurred_at,ts)>=? AND coalesce(json_extract(meta,'$.test'),0)=0 "
-        "ORDER BY occ DESC, id DESC LIMIT 500",
-        (since,),
-    ).fetchall()
-    collapsed = learning.collapse_vote_signals(list(reversed(raw_rows)))
     dislike_reasons: dict[str, int] = {}
     like_reasons: dict[str, int] = {}
     comments: list[dict] = []
     poor_repro_items: list[dict] = []
-    for r in reversed(collapsed):
-        meta = r["meta"] if isinstance(r["meta"], dict) else json.loads(r["meta"] or "{}")
+    for r in reversed(recent):
+        if r["action"] in learning.IMPLICIT_ACTIONS:
+            continue
+        meta = learning._parse_meta(r)
+        occ = r["occurred_at"] or r["ts"]
         if not meta.get("_vote_superseded"):
             rs_list = meta.get("reasons") or []
             if r["source_type"] == "design" and r["action"] == "dislike" and "poor_repro" in rs_list and len(poor_repro_items) < 20:
@@ -1083,7 +1127,7 @@ def preference_brief(c, days: int = 30) -> dict:
                     "item_id": r["item_id"],
                     "title": (r["title"] or "")[:100],
                     "url": r["item_url"] or "",
-                    "date": str(r["occ"])[:10],
+                    "date": str(occ)[:10],
                 })
             for rs in rs_list:
                 val = r["value"]
@@ -1101,7 +1145,7 @@ def preference_brief(c, days: int = 30) -> dict:
                 "vote": meta.get("vote"),
                 "title": (r["title"] or "")[:80],
                 "note": meta["note"],
-                "date": str(r["occ"])[:10],
+                "date": str(occ)[:10],
             })
 
     top_liked = sorted(
@@ -1133,6 +1177,7 @@ def preference_brief(c, days: int = 30) -> dict:
         "manual_rules": manual,
         "top_liked_keys": top_liked,
         "top_avoided_keys": top_avoided,
+        "implicit_summary": _implicit_summary(recent, fb.overrides),
         "dislike_reason_counts": dict(sorted(dislike_reasons.items(), key=lambda kv: -kv[1])),
         "like_reason_counts": dict(sorted(like_reasons.items(), key=lambda kv: -kv[1])),
         "recent_comments": comments,
@@ -1488,7 +1533,8 @@ def _weight(r):
             return 0
     if r["action"] == "rate":
         return (r["value"] or 3) - 3
-    return W.get(r["action"], 0)
+    # 与信息流重排使用同一次归并分配的权重（含封顶后为零的信号）。
+    return r.get("_implicit_weight", W.get(r["action"], 0))
 
 
 def _keys(r):
@@ -1513,20 +1559,26 @@ def _cut(asof):
     return (asof.astimezone(datetime.timezone.utc) + datetime.timedelta(seconds=1)).strftime("%Y-%m-%dT%H:%M:%S")
 
 
+def _collapsed_signals(c, asof):
+    return learning.collapse_vote_signals(c.execute(
+        "SELECT * FROM signals WHERE coalesce(occurred_at,ts)<? ORDER BY coalesce(occurred_at,ts), id",
+        (_cut(asof),),
+    ))
+
+
 def aggregate(c, asof=None, half_life=None):
     cf = cfg(c)
     asof = asof or datetime.datetime.now(datetime.timezone.utc)
-    raw_rows = c.execute(
-        "SELECT * FROM signals WHERE coalesce(occurred_at,ts)<? ORDER BY coalesce(occurred_at,ts), id",
-        (_cut(asof),),
-    ).fetchall()
-    rows = learning.collapse_vote_signals(raw_rows)
+    rows = _collapsed_signals(c, asof)
     b, alias = {}, {}
     for r in rows:
         meta = json.loads(r["meta"] or "{}") if isinstance(r["meta"], str) else (r["meta"] or {})
         if meta.get("test"):
             continue
-        w = _weight(r) * float(meta.get("weight_factor", 1))
+        # 隐式信号允许历史导入折扣，但不能靠倍率或 topic 与标签重复突破单条上限。
+        implicit = r["action"] in learning.IMPLICIT_ACTIONS
+        factor = float(meta.get("weight_factor", 1))
+        w = _weight(r) * (min(1.0, factor) if implicit else factor)
         if not w:
             continue
         occ = r["occurred_at"] or r["ts"]
@@ -1534,8 +1586,13 @@ def aggregate(c, asof=None, half_life=None):
         hl = float(half_life) if half_life else hl_for(cf, r["source_type"])
         dw = w * 0.5 ** (age / hl)
         kind = (r["topic"] or "")[7:] if (r["topic"] or "").startswith("design:") else None
+        seen_keys = set()
         for k in _keys(r):
             nk = (k[0], k[1].strip().lower())
+            if implicit:
+                if nk in seen_keys:
+                    continue
+                seen_keys.add(nk)
             k = alias.setdefault(nk, k)
             e = b.setdefault(k, {"score": 0.0, "raw": 0.0, "n": 0, "first": occ, "last": occ, "seq": [], "ex": [], "tags": set(), "ids": [], "kinds": {}, "src": {}})
             e["src"][r["source_type"]] = e["src"].get(r["source_type"], 0) + 1
@@ -1808,11 +1865,10 @@ def clear_learned_key(c, key, kind="both", reason="user"):
 def feedback_from_db(c, asof=None):
     """从 signals（先经 collapse_vote_signals 归并撤销与改票）+ key_overrides 构建 learning.Feedback。"""
     asof = asof or datetime.datetime.now(datetime.timezone.utc)
-    raw_rows = c.execute(
-        "SELECT * FROM signals WHERE coalesce(occurred_at,ts)<? ORDER BY coalesce(occurred_at,ts), id",
-        (_cut(asof),),
-    ).fetchall()
-    rows = learning.collapse_vote_signals(raw_rows)
+    return _feedback_from_rows(c, _collapsed_signals(c, asof), asof)
+
+
+def _feedback_from_rows(c, rows, asof):
     liked, disliked, trashed = [], [], []
     for r in rows:
         ev = learning.signal_event(r)

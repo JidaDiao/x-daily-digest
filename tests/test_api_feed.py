@@ -51,10 +51,13 @@ class _DummyServer:
 
 
 class ApiFeedIntegrationTests(unittest.TestCase):
-    @classmethod
-    def setUpClass(cls):
-        c = prefs.connect()
-        c.close()
+    def setUp(self):
+        db = mock.patch.object(prefs, "DB", str(TMP_ROOT / "data" / (self._testMethodName + ".db")))
+        db.start()
+        self.addCleanup(db.stop)
+        api.HITS.clear()
+        self.c = prefs.connect()
+        self.addCleanup(self.c.close)
 
     @classmethod
     def tearDownClass(cls):
@@ -111,6 +114,7 @@ class ApiFeedIntegrationTests(unittest.TestCase):
         code, feed, _ = self._req("GET", "/api/feed?channel=all&limit=8", origin=origin)
         self.assertEqual(code, 200)
         self.assertEqual(len(feed["items"]), 3)
+        self.assertTrue(all("muse_scores" in it and "key_why" in it for it in feed["items"]))
 
         # 4. 浏览器上报 dislike + 原因，再上报 design 收藏
         code, s1, _ = self._req("POST", "/api/signal", {
@@ -158,6 +162,91 @@ class ApiFeedIntegrationTests(unittest.TestCase):
         self.assertEqual(code, 200)
         self.assertIn("DiaoDaily", body)
         self.assertIn("scroll-snap-type", body)
+
+    def test_signal_same_origin_beacon_and_implicit_brief(self):
+        sig = {"source_type": "news", "item_id": "x:beacon", "author": "reader"}
+        with mock.patch.object(api, "STATIC_ENABLED", False):
+            for action, meta in [
+                ("read", {"dwell_ms": 2000}),
+                ("dwell", {"dwell_ms": 12000, "checkpoint": True, "scroll_depth": 0.5}),
+                ("open", {"via": "return_read", "external_ms": 34000}),
+                ("interact", {"tool": "zoom_image"}),
+            ]:
+                code, body, _ = self._req("POST", "/api/signal", {**sig, "action": action, "meta": meta},
+                                         extra_headers={"Sec-Fetch-Site": "same-origin"})
+                self.assertEqual(code, 200)
+                row = self.c.execute("SELECT meta FROM signals WHERE id=?", (body["id"],)).fetchone()
+                self.assertEqual(json.loads(row["meta"]), {**meta, "origin": "browser"})
+            code, _, _ = self._req("POST", "/api/signal", {**sig, "action": "read"}, origin="https://other.example")
+            self.assertEqual(code, 403)
+        self.assertEqual(self._req("GET", "/api/preference-brief")[0], 401)
+        code, brief, _ = self._req("GET", "/api/preference-brief?days=30", auth=True)
+        self.assertEqual(code, 200)
+        summary = brief["implicit_summary"]
+        self.assertEqual((summary["dwell_count"], summary["avg_dwell_ms"]), (1, 12000))
+        self.assertEqual((summary["open_count"], summary["interact_count"], summary["quick_skip_count"]), (1, 1, 0))
+        self.assertEqual(summary["top_engaged_keys"][0]["key"], "x:@reader")
+        self.assertEqual(summary["top_skipped_keys"], [])
+
+    def test_browser_signal_meta_bounds_and_invalid_values(self):
+        def stored_meta(**meta):
+            sig = {"source_type": "blog", "action": "dwell", "item_id": "blog:metrics", "meta": meta}
+            code, body, _ = self._req("POST", "/api/signal", sig, origin=api.ALLOWED)
+            self.assertEqual(code, 200)
+            row = self.c.execute("SELECT meta FROM signals WHERE id=?", (body["id"],)).fetchone()
+            return json.loads(row["meta"])
+
+        self.assertEqual(stored_meta(dwell_ms=-12, external_ms=700000, scroll_depth=2, tool="a" * 40, checkpoint=False),
+                         {"origin": "browser", "dwell_ms": 0, "external_ms": 600000, "scroll_depth": 1,
+                          "tool": "a" * 40, "checkpoint": False})
+        self.assertEqual(stored_meta(dwell_ms=10**100, external_ms=-20, scroll_depth=-0.01, tool="a" * 41),
+                         {"origin": "browser", "dwell_ms": 600000, "external_ms": 0, "scroll_depth": 0})
+        self.assertEqual(stored_meta(dwell_ms=5500.9, external_ms=8123.4, tool="switch_demo"),
+                         {"origin": "browser", "dwell_ms": 5500, "external_ms": 8123, "tool": "switch_demo"})
+        for bad in (None, {}, [], "bad / tool", float("nan"), float("inf"), 1):
+            meta = stored_meta(dwell_ms=True, external_ms=False, scroll_depth="invalid", tool=bad, checkpoint=bad)
+            self.assertEqual(meta, {"origin": "browser"})
+        self.assertEqual(stored_meta(dwell_ms=float("inf"), external_ms="bad", scroll_depth=float("nan"), checkpoint="false"),
+                         {"origin": "browser"})
+
+    def test_browser_signal_rate_limit_per_minute(self):
+        sig = {"source_type": "news", "action": "read", "item_id": "x:rate"}
+        with mock.patch.object(api.time, "time", return_value=1800000000) as clock:
+            for _ in range(120):
+                self.assertEqual(self._req("POST", "/api/signal", sig, origin=api.ALLOWED)[0], 200)
+            self.assertEqual(self._req("POST", "/api/signal", sig, origin=api.ALLOWED)[0], 429)
+            self.assertEqual(self.c.execute("SELECT count(*) FROM signals").fetchone()[0], 120)
+            clock.return_value += 60
+            self.assertEqual(self._req("POST", "/api/signal", sig, origin=api.ALLOWED)[0], 200)
+
+    def test_concurrent_checkpoints_record_one_impression(self):
+        def checkpoint(ms):
+            sig = {"source_type": "news", "item_id": "x:checkpoint", "action": "dwell",
+                   "meta": {"dwell_ms": ms, "checkpoint": True}}
+            return self._req("POST", "/api/signal", sig, origin=api.ALLOWED)[0]
+
+        with ThreadPoolExecutor(max_workers=4) as pool:
+            codes = list(pool.map(checkpoint, [12000, 36000, 24000, 12000]))
+        self.assertEqual(codes, [200] * 4)
+        self.assertEqual(self.c.execute("SELECT count(*) FROM signals").fetchone()[0], 4)
+        row = self.c.execute("SELECT seen_count, max_dwell_ms FROM user_impressions").fetchone()
+        self.assertEqual(tuple(row), (1, 36000))
+
+    def test_signal_batch_rollback_and_retry_do_not_double_count(self):
+        sig = {"source_type": "news", "item_id": "x:retry", "action": "read", "dedup_key": "news:read:retry"}
+        checkpoint = {**sig, "action": "dwell", "dedup_key": "news:dwell:retry",
+                      "meta": {"dwell_ms": 18000, "checkpoint": True}}
+        batch = {"signals": [sig, checkpoint]}
+        bad = {"signals": [sig, checkpoint, {"action": "invalid"}]}
+        self.assertEqual(self._req("POST", "/api/signals/batch", bad, auth=True)[0], 400)
+        self.assertEqual(self.c.execute("SELECT count(*) FROM signals").fetchone()[0], 0)
+        self.assertEqual(self.c.execute("SELECT count(*) FROM user_impressions").fetchone()[0], 0)
+        for inserted in [2, 0]:
+            code, body, _ = self._req("POST", "/api/signals/batch", batch, auth=True)
+            self.assertEqual(code, 200)
+            self.assertEqual((body["inserted"], body["duplicate"]), (inserted, 2 - inserted))
+            row = self.c.execute("SELECT seen_count, max_dwell_ms FROM user_impressions").fetchone()
+            self.assertEqual(tuple(row), (1, 18000))
 
     def test_prod_same_origin_options_long_exclude_static_guard_and_concurrency(self):
         # 1) serve_static 必须拒绝 .py / .yaml / 路径穿越
