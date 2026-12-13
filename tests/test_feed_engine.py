@@ -70,6 +70,42 @@ class FeedEngineTests(unittest.TestCase):
         bad2 = next(it for it in feed["items"] if it["item_id"] == "x:bad2")
         self.assertLess(bad2["key_factor"], 0.3)
 
+    def test_implicit_rerank_after_skip_revisit_and_vote(self):
+        prefs.ingest_feed_items(self.c, [
+            {"item_id": "x:target", "channel": "news", "source": "x", "author": "reader",
+             "url": "https://x.com/reader/status/10", "title": "同作者新文", "base_score": 70},
+        ])
+
+        def signal(item_id, action, **meta):
+            prefs.add_signal(self.c, {"source_type": "news", "item_id": item_id, "author": "reader",
+                                      "action": action, "meta": meta})
+            return feed_ranker.rank_feed(self.c, channel="news")["items"][0]["key_factor"]
+
+        self.assertEqual(signal("x:a", "quick_skip"), 1.0)
+        self.assertEqual(signal("x:a", "quick_skip"), 1.0)
+        self.assertAlmostEqual(signal("x:b", "quick_skip"), 1 - 0.35 * 0.36, places=4)
+        self.assertAlmostEqual(signal("x:a", "dwell", dwell_ms=8000), 1 + 0.15 * 0.38, places=4)
+        self.assertAlmostEqual(signal("x:a", "open", external_ms=60000), 1 + 0.15 * (0.8 + 0.38 * 0.4), places=4)
+        self.assertAlmostEqual(signal("x:a", "interact", tool="copy_ai"), 1 + 0.15 * 1.05, places=4)
+        self.assertEqual(signal("x:a", "like"), 1.15)
+        self.assertLess(signal("x:a", "dislike"), 1.0)
+        self.assertNotIn("x:@reader", prefs.feedback_from_db(self.c).boost)
+
+    def test_checkpoint_only_advances_dwell_across_reopen(self):
+        sig = {"source_type": "news", "item_id": "x:checkpoint"}
+        prefs.add_signal(self.c, {**sig, "action": "read", "meta": {"dwell_ms": 2300}})
+        self.c.execute("UPDATE user_impressions SET last_seen_at='2000-01-01T00:00:00Z'")
+        before = dict(self.c.execute("SELECT * FROM user_impressions").fetchone())
+        for ms in (12000, 22000, 12000):
+            prefs.add_signal(self.c, {**sig, "action": "dwell", "meta": {"dwell_ms": ms, "checkpoint": True}})
+        self.c.close()
+        self.c = prefs.connect(self.tmp.name)
+        after = dict(self.c.execute("SELECT * FROM user_impressions").fetchone())
+        self.assertEqual(after, {**before, "max_dwell_ms": 22000})
+        prefs.add_signal(self.c, {**sig, "action": "open", "meta": {"checkpoint": False}})
+        row = self.c.execute("SELECT seen_count, max_dwell_ms, opened FROM user_impressions").fetchone()
+        self.assertEqual(tuple(row), (2, 22000, 1))
+
     def test_all_channel_interleaves_design_and_blog_and_seen_replay(self):
         now_iso = datetime.datetime.now(datetime.timezone.utc).isoformat()
         batch = []

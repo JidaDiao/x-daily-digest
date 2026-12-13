@@ -84,6 +84,90 @@ class LearningPureV2(unittest.TestCase):
         self.assertIsNone(learning.ACTION_SIDE["read"])
         self.assertIsNone(learning.ACTION_SIDE["unvote"])
 
+    def test_implicit_gradients_and_caps(self):
+        for ms, expected in [
+            (None, 0.35), (0, 0.15), (3999, 0.15), (4000, 0.25),
+            (6000, 0.315), (8000, 0.38), (13000, 0.48), (18000, 0.58),
+            (31500, 0.68), (45000, 0.78), (90000, 0.78),
+        ]:
+            with self.subTest(dwell_ms=ms):
+                meta = {} if ms is None else {"dwell_ms": ms}
+                self.assertAlmostEqual(learning._implicit_weight("dwell", meta), expected)
+        for depth, expected in [(0.49, 0.38), (0.5, 0.46), (1, 0.46)]:
+            meta = {"dwell_ms": 8000, "scroll_depth": depth}
+            self.assertAlmostEqual(learning._implicit_weight("dwell", meta), expected)
+        self.assertEqual(learning._implicit_weight("dwell", {"dwell_ms": 45000, "scroll_depth": 1}), 0.82)
+        for ms, expected in [(None, 0.42), (7999, 0.42), (8000, 0.62), (34000, 0.71), (60000, 0.8), (600000, 0.8)]:
+            with self.subTest(external_ms=ms):
+                meta = {} if ms is None else {"external_ms": ms}
+                self.assertAlmostEqual(learning._implicit_weight("open", meta), expected)
+
+    def test_interaction_tiers_and_historical_meta(self):
+        for expected, tools in [
+            (0.32, ("expand_summary", "expand_note", "zoom_image", "card_scroll", "detail_click")),
+            (0.55, ("demo", "video", "expand", "knob", "switch_media", "switch_token", "other", None, [])),
+            (0.82, ("copy_ai", "palette_copy")),
+        ]:
+            for tool in tools:
+                with self.subTest(tool=tool):
+                    meta = {} if tool is None else {"tool": tool}
+                    self.assertEqual(learning._implicit_weight("interact", meta), expected)
+        for bad in (True, "bad", {}, [], float("nan"), float("inf")):
+            self.assertEqual(learning._implicit_weight("dwell", {"dwell_ms": bad, "scroll_depth": bad}), 0.35)
+            self.assertEqual(learning._implicit_weight("open", {"external_ms": bad}), 0.42)
+
+    def _events(self, *signals):
+        rows = [{"id": i, "source_type": "news", "item_id": "x:1", "author": "reader", "ts": NOW,
+                 **({"action": s} if isinstance(s, str) else s)} for i, s in enumerate(signals)]
+        return [event for r in learning.collapse_vote_signals(rows) if (event := learning.signal_event(r))]
+
+    def test_final_vote_supersedes_implicit_and_undo_restores_it(self):
+        for vote, side in [
+            ("dislike", "disliked"), ({"action": "rate", "value": 2}, "disliked"),
+            ("like", "liked"), ("fav", "liked"), ({"action": "rate", "value": 4}, "liked"),
+        ]:
+            with self.subTest(vote=vote):
+                events = self._events("dwell", vote, "open", "interact")
+                self.assertEqual([s for s, _ in events], [side])
+                self.assertEqual(events[0][1]["weight"], 0.85 if side == "disliked" else 1.0)
+        low = {"action": "rate", "value": 1}
+        undo_rating = {"action": "unvote", "meta": {"target": "rate"}}
+        for history in [("like", "unvote"), ("dislike", "unvote"), (low, undo_rating),
+                        (low, {"action": "rate", "value": 3}), ({"action": "like", "meta": {"test": True}},)]:
+            self.assertEqual([e["action"] for _, e in self._events("open", *history)], ["open"])
+        self.assertEqual([e["action"] for _, e in self._events("open", "dislike", low, undo_rating)], ["dislike"])
+
+    def test_only_subsequent_positive_cancels_quick_skip(self):
+        for positive in ("dwell", "open", "interact", "like", "fav", {"action": "rate", "value": 4}):
+            with self.subTest(positive=positive):
+                events = self._events("quick_skip", positive)
+                self.assertEqual([s for s, _ in events], ["liked"])
+        events = self._events("open", "quick_skip", "quick_skip", "read", {"action": "rate", "value": 3},
+                              {"item_id": "x:2", "action": "dwell"})
+        skips = [e for s, e in events if s == "disliked"]
+        self.assertEqual(len(skips), 1)
+        self.assertEqual(skips[0]["weight"], 0.18)
+        self.assertEqual(set(skips[0]["require_gate_keys"]), {"x:@reader"})
+        self.assertEqual(fb(disliked=skips * 2).factor(["x:@reader"]), 1)
+
+    def test_implicit_latest_per_action_and_complementary_weights(self):
+        events = self._events("dwell", "open", "interact", {"action": "dwell", "meta": '{"dwell_ms": 4000}'})
+        self.assertEqual(len(events), 3)
+        expected = {"interact": 0.55, "open": 0.42 * 0.4, "dwell": 0.25 * 0.4}
+        for _, event in events:
+            self.assertAlmostEqual(event["weight"], expected[event["action"]])
+        strong = [
+            {"action": "open", "meta": {"external_ms": 60000}},
+            {"action": "dwell", "meta": {"dwell_ms": 45000}},
+            {"action": "interact", "meta": {"tool": "copy_ai", "reasons": ["firsthand"], "_implicit_weight": 99}},
+        ]
+        self.assertEqual(learning.IMPLICIT_ITEM_CAP, 1.05)
+        for order in (strong, reversed(strong)):
+            liked = [event for _, event in self._events(*order)]
+            self.assertEqual(max(e["weight"] for e in liked), 0.82)
+            self.assertAlmostEqual(sum(e["weight"] for e in liked), 1.05)
+            self.assertAlmostEqual(fb(liked=liked).boost["x:@reader"], 1.05)
+
     def test_boost_cap_and_floor(self):
         b = fb(liked=[{"id": f"l{i}", "at": NOW, "keys": ["x:@good", "repo:g/h"], "weight": 1.5} for i in range(4)])
         self.assertEqual(b.factor(["x:@good", "repo:g/h"]), 1.65)
@@ -187,6 +271,57 @@ class PrefsV6Integration(unittest.TestCase):
         self.assertEqual(brief["like_reason_counts"]["firsthand"], 1)
         self.assertEqual(brief["dislike_reason_counts"]["no_info_gap"], 1)
         self.assertTrue(any(x["key"] == "x:@goodone" for x in brief["top_liked_keys"]))
+
+    def test_implicit_summary_uses_effective_window_and_distinct_items(self):
+        self.assertEqual(prefs.preference_brief(self.c)["implicit_summary"], {
+            "dwell_count": 0, "avg_dwell_ms": 0, "interact_count": 0, "open_count": 0,
+            "quick_skip_count": 0, "top_engaged_keys": [], "top_skipped_keys": [],
+        })
+        self._sig(action="dwell", item_id="x:old", author="old", occurred_at="2000-01-01T00:00:00Z")
+        self._sig(action="open", item_id="x:test", author="test", meta={"test": True})
+        self._sig(action="interact", item_id="x:candidate", meta={"candidate": True})
+        self._sig(action="like", item_id="x:explicit", author="explicit")
+        self._sig(action="dwell", item_id="x:down", author="down", meta={"dwell_ms": 50000})
+        self._sig(action="dislike", item_id="x:down", author="down")
+        self._sig(action="quick_skip", item_id="x:back", author="skip")
+        for ms in [12000, 16000]:
+            self._sig(action="dwell", item_id="x:back", author="back", topic="metrics",
+                      meta={"dwell_ms": ms, "checkpoint": True})
+        self._sig(action="dwell", item_id="x:second", tags=["topic:metrics"], meta={"dwell_ms": 8000})
+        self._sig(action="dwell", item_id="x:legacy")
+        self._sig(action="open", item_id="x:back", author="back")
+        self._sig(action="interact", item_id="x:back", author="back")
+        for iid in ["x:s1", "x:s1", "x:s2"]:
+            self._sig(action="quick_skip", item_id=iid, author="skip")
+        self._sig(action="quick_skip", item_id="x:s3", author="single")
+        # 高频上报不能截断整段统计窗口。
+        for _ in range(501):
+            prefs.add_signal(self.c, {"source_type": "news", "action": "read"}, commit=False)
+        self.c.commit()
+        summary = prefs.preference_brief(self.c, days=1)["implicit_summary"]
+        self.assertEqual((summary["dwell_count"], summary["avg_dwell_ms"]), (3, 12000))
+        self.assertEqual((summary["interact_count"], summary["open_count"], summary["quick_skip_count"]), (1, 1, 3))
+        self.assertEqual(summary["top_engaged_keys"], [{"key": "kw:metrics", "count": 2}, {"key": "x:@back", "count": 1}])
+        self.assertEqual(summary["top_skipped_keys"], [{"key": "x:@skip", "count": 2}])
+        prefs.clear_learned_key(self.c, "x:@skip", kind="penalty")
+        self.assertEqual(prefs.preference_brief(self.c)["implicit_summary"]["top_skipped_keys"], [])
+
+    def test_implicit_top_ten_and_aggregate_cap(self):
+        for n in range(11):
+            self._sig(action="open", item_id=f"x:o{n}", author=f"reader{n}", meta={"external_ms": 60000})
+            for i in range(2):
+                self._sig(action="quick_skip", item_id=f"x:s{n}-{i}", author=f"skip{n}")
+        self._sig(action="interact", item_id="x:o0", author="reader0", topic="metrics", tags=["topic:Metrics"],
+                  meta={"tool": "copy_ai", "weight_factor": 2})
+        self._sig(action="dwell", item_id="x:o0", author="reader0", meta={"dwell_ms": 45000})
+        summary = prefs.preference_brief(self.c)["implicit_summary"]
+        self.assertEqual(len(summary["top_engaged_keys"]), 10)
+        self.assertEqual(len(summary["top_skipped_keys"]), 10)
+        self.assertTrue(all(e["count"] == 2 for e in summary["top_skipped_keys"]))
+        self.assertAlmostEqual(prefs.feedback_from_db(self.c).boost["x:@reader0"], 1.05, places=4)
+        aggregate, _ = prefs.aggregate(self.c)
+        self.assertAlmostEqual(aggregate[("author", "reader0")]["raw"], 1.05)
+        self.assertAlmostEqual(aggregate[("topic", "metrics")]["raw"], 0.82)
 
     def test_preference_brief_with_rate_and_collapsed_reasons(self):
         # 1) rate 信号带 reasons 不能引发 IndexError，且能正确区分正负原因

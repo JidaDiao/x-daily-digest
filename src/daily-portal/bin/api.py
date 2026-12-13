@@ -229,6 +229,20 @@ STATIC_EXTS = {
 VALID_REASONS = set(learning.DISLIKE_REASONS) | set(learning.LIKE_REASONS)
 
 
+def _clean_browser_metrics(meta: dict) -> None:
+    """非法可选指标按未上报处理，保留卡片上下文和原有投票字段。"""
+    for key in ("dwell_ms", "external_ms", "scroll_depth"):
+        maximum = 1 if key == "scroll_depth" else learning.MAX_DURATION_MS
+        value = learning.bounded_metric(meta.pop(key, None), maximum)
+        if value is not None:
+            meta[key] = value if key == "scroll_depth" else int(value)
+    tool = meta.get("tool")
+    if not isinstance(tool, str) or not re.fullmatch(r"[A-Za-z0-9_-]{1,40}", tool):
+        meta.pop("tool", None)
+    if not isinstance(meta.get("checkpoint"), bool):
+        meta.pop("checkpoint", None)
+
+
 def pdb():
     return prefs.connect()
 
@@ -705,7 +719,7 @@ class H(BaseHTTPRequestHandler):
     def signal(self):
         tok = self.authed()
         if not tok:
-            if not self._browser_guard(60, "sig:"):
+            if not self._browser_guard(120, "sig:"):
                 return
         elif self.limited(120, "sig:"):
             return self.j(429, {"error": "rate"})
@@ -722,6 +736,7 @@ class H(BaseHTTPRequestHandler):
             d.pop("dedup_key", None)
             d.pop("occurred_at", None)
             meta = d.get("meta") if isinstance(d.get("meta"), dict) else {}
+            _clean_browser_metrics(meta)
             reasons = meta.get("reasons")
             if reasons is not None:
                 if not isinstance(reasons, list):
