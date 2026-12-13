@@ -1395,12 +1395,13 @@ kbd{
     return 4;
   }
 
-  function shouldResendDwell(item, ms, scrollDepth) {
+  function shouldResendDwell(item, ms, scrollDepth, reason = "switch") {
     const prevMs = item._lastDwellSentMs || 0;
+    if (scrollDepth >= 0.5 && (item._lastDwellScrollDepth || 0) < 0.5 && ms >= prevMs) return true;
     if (ms <= prevMs) return false;
     if (dwellTier(ms) > dwellTier(prevMs)) return true;
-    if (ms - prevMs >= 8000) return true;
-    if (scrollDepth >= 0.5 && (item._lastDwellScrollDepth || 0) < 0.5) return true;
+    const minDelta = prevMs < 45000 ? (reason === "switch" ? 1000 : 1500) : 8000;
+    if (ms - prevMs >= minDelta) return true;
     return false;
   }
 
@@ -1415,7 +1416,8 @@ kbd{
 
   function getActiveMs(now = Date.now()) {
     let elapsed = 0;
-    if (curResumedAt && !document.hidden) {
+    // curResumedAt 仅在前台激活且未暂停时非零；切后台时先结算当段前台时长再置零
+    if (curResumedAt) {
       const effectiveEnd = Math.min(now, lastUserActivityAt + IDLE_TIMEOUT_MS);
       if (effectiveEnd > curResumedAt) elapsed = effectiveEnd - curResumedAt;
     }
@@ -1553,7 +1555,7 @@ kbd{
     if (ms >= profile.dwellMin) {
       if (!item._dwellSent) {
         sendDwellSignal(item, ms, { checkpoint: !!(item._readSent || keepSession), beacon });
-      } else if (shouldResendDwell(item, ms, scrollDepth)) {
+      } else if (shouldResendDwell(item, ms, scrollDepth, reason)) {
         sendDwellSignal(item, ms, { checkpoint: true, beacon });
       }
       return;
@@ -1569,7 +1571,7 @@ kbd{
       }
       return;
     }
-    // 抗误伤快划：仅在移动端向下前进切卡、非冷启动、停留落在 [250ms, skipMax) 且无任何互动/投票时上报
+    // 抗误伤快划：仅在移动端向下前进切卡、非冷启动、停留落在 [250ms, skipMax) 且未读/无互动/无投票时上报
     if (
       reason === "switch" &&
       !isDesktop &&
@@ -1582,8 +1584,11 @@ kbd{
       ms < profile.skipMax &&
       !st.vote &&
       !st.fav &&
+      !st.read &&
       !item._engaged &&
       !item._opened &&
+      !item._dwellSent &&
+      !item._readSent &&
       !item._quickSkipSent
     ) {
       item._quickSkipSent = true;
@@ -2113,15 +2118,14 @@ kbd{
 
     card.append(head, bodyWrap, foot, veil);
     attachBodyScrollMonitor(body, item);
-    sec.onclick = e => {
+    // 捕获阶段拦截非当前露边卡的点击，仅居中聚焦，避免误触发子元素外链/按钮/埋点
+    sec.addEventListener("click", e => {
       if (!sec.classList.contains("is-cur")) {
-        if (!e.target.closest(".cta-btn")) {
-          e.preventDefault();
-          scrollSlideToCenter(sec, "smooth");
-        }
-        return;
+        e.preventDefault();
+        e.stopPropagation();
+        scrollSlideToCenter(sec, "smooth");
       }
-    };
+    }, true);
     sec.appendChild(card);
     return sec;
   }
