@@ -9,7 +9,7 @@
 <meta name="description" content="DiaoDaily 叼报 · 零负担沉浸式技术与设计信息流">
 <meta name="apple-mobile-web-app-capable" content="yes">
 <meta name="mobile-web-app-capable" content="yes">
-<meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
+<meta name="apple-mobile-web-app-status-bar-style" content="default">
 <meta name="apple-mobile-web-app-title" content="叼报">
 <link rel="manifest" href="/manifest.webmanifest?v=dot1">
 <link rel="apple-touch-icon" href="/apple-touch-icon.png?v=dot1" sizes="180x180">
@@ -18,6 +18,7 @@
 <link rel="icon" type="image/png" href="/icon-192.png?v=dot1" sizes="192x192">
 <script src="/design-stage.js?v=1"></script>
 <style>
+@property --pb-k{syntax:'<number>';inherits:true;initial-value:1}
 :root{
   --bg:#f5f1e8;
   --surface:#fbf9f4;
@@ -42,7 +43,7 @@
 :focus-visible{outline:2px solid var(--accent);outline-offset:2px}
 button,input,select{font:inherit;color:inherit}
 .num{font-variant-numeric:tabular-nums}
-html{min-height:100%;-webkit-text-size-adjust:100%}
+html{min-height:100%;background:var(--bg);-webkit-text-size-adjust:100%}
 body{
   min-height:100%;
   background:var(--bg);color:var(--fg);caret-color:var(--accent);
@@ -166,19 +167,10 @@ kbd{
 }
 .src-tag.is-design{background:var(--fg);color:var(--surface)}
 .src-tag.is-blog,.src-tag.is-accent{background:var(--accent-soft);color:var(--accent)}
-.src-tag.is-good{background:color-mix(in srgb,var(--fg) 9%,transparent);color:var(--fg);font-variant-numeric:tabular-nums}
-.src-tag.is-muted{background:transparent;border:1px solid var(--border);color:var(--muted);font-weight:500}
 .meta-author{font-weight:550;color:var(--fg);white-space:nowrap;overflow:hidden;text-overflow:ellipsis;max-width:190px}
 .meta-sep{opacity:.38}
 .meta-topic{color:var(--muted);white-space:nowrap;overflow:hidden;text-overflow:ellipsis;max-width:180px}
 .meta-time{font-size:11.5px;color:var(--muted);white-space:nowrap;flex:none;font-variant-numeric:tabular-nums}
-
-.why-note{
-  font-size:13px;line-height:1.52;color:var(--fg);
-  padding:8px 11px;border-radius:10px;
-  background:var(--accent-soft);flex:none;
-}
-.why-note strong{color:var(--accent);font-weight:650}
 
 .detail-section{
   padding-top:12px;border-top:1px solid var(--border);
@@ -194,17 +186,6 @@ kbd{
 }
 .quote-box ul{padding-left:17px;display:grid;gap:4px}
 
-.score-grid{
-  display:grid;grid-template-columns:repeat(auto-fit,minmax(84px,1fr));gap:10px;
-  font-variant-numeric:tabular-nums;
-}
-.score-cell{display:flex;flex-direction:column;gap:4px}
-.score-cell-top{display:flex;justify-content:space-between;font-size:11.5px;color:var(--muted)}
-.score-cell-top strong{color:var(--fg);font-weight:650}
-.score-track{height:4px;border-radius:999px;background:var(--surface-2);overflow:hidden}
-.score-fill{height:100%;border-radius:999px;background:var(--fg)}
-.score-fill.hi{background:var(--accent)}
-
 .metrics-line{
   display:inline-flex;align-items:center;gap:9px;flex-wrap:wrap;
   font-size:11.8px;color:var(--muted);font-variant-numeric:tabular-nums;
@@ -214,8 +195,9 @@ kbd{
 
 .card-tags{display:flex;flex-wrap:wrap;gap:5px;flex:none}
 .tag{
-  font-size:11.5px;line-height:1.25;padding:2px 8px;border-radius:999px;
-  border:1px solid var(--border);color:var(--muted);
+  font-size:11px;line-height:1.25;padding:2px 7.5px;border-radius:999px;
+  border:1px solid color-mix(in srgb,var(--border) 72%,transparent);
+  color:color-mix(in srgb,var(--muted) 82%,transparent);
 }
 
 .also-block{
@@ -261,6 +243,7 @@ kbd{
 }
 .inspector .design-stage{flex:0 0 clamp(260px,42dvh,420px)}
 .card-summary{
+  flex:none;
   font-size:14.8px;line-height:1.64;
   color:color-mix(in srgb,var(--fg) 88%,transparent);
   word-break:break-word;
@@ -283,7 +266,6 @@ kbd{
 .card-why-fold[open] summary svg{transform:rotate(180deg)}
 .card-why-fold .why-detail{padding:6px 0 2px;color:var(--fg);display:grid;gap:4px}
 .design-tools{display:flex;gap:7px;flex-wrap:wrap;align-items:center;flex:none}
-.design-tools .src-link{margin-left:auto}
 .mini-btn{
   border:1px solid var(--border);background:transparent;color:var(--fg);
   border-radius:999px;padding:6px 11px;font:500 12.5px/1 inherit;min-height:32px;cursor:pointer;
@@ -302,31 +284,81 @@ kbd{
 .knobs-panel strong{color:var(--fg);font-size:11.5px;display:flex;justify-content:space-between;font-variant-numeric:tabular-nums}
 .knobs-panel input[type="range"]{accent-color:var(--accent)}
 
-/* 反馈按钮 */
-.act-group{display:flex;align-items:center;gap:6px}
+/* 幽灵反馈按钮（未选中低对比无圆框，激活态克制语义胶囊） */
+.act-group{display:flex;align-items:center;gap:4px}
 .act-btn{
   all:unset;box-sizing:border-box;cursor:pointer;
-  height:40px;padding:0 11px;border-radius:999px;
-  border:1px solid var(--border-strong);color:var(--fg);
+  height:36px;padding:0 10px;border-radius:999px;
+  border:1px solid transparent;background:transparent;
+  color:color-mix(in srgb,var(--muted) 64%,transparent);
   display:inline-flex;align-items:center;justify-content:center;gap:5px;
   font-size:12.5px;font-weight:500;white-space:nowrap;
   touch-action:manipulation;-webkit-tap-highlight-color:transparent;
-  transition:transform .14s var(--ease),background .16s var(--ease),border-color .16s var(--ease),color .16s var(--ease);
+  transition:transform .14s var(--ease),background .18s var(--ease),border-color .18s var(--ease),color .18s var(--ease);
 }
-.act-btn.icon-only{width:42px;height:42px;min-width:42px;min-height:42px;padding:0}
+.act-btn.icon-only{width:40px;height:40px;min-width:40px;min-height:40px;padding:0}
 .act-btn:focus-visible{outline:2px solid var(--accent);outline-offset:2px}
-.act-btn:hover{background:var(--surface-2)}
-.act-btn:active{transform:scale(.93)}
-.act-btn svg{width:17px;height:17px;display:block;pointer-events:none;flex:none}
-.act-btn[aria-pressed="true"]{background:var(--fg);border-color:var(--fg);color:var(--surface)}
-.act-btn[data-act="dislike"][aria-pressed="true"]{background:var(--accent);border-color:var(--accent);color:#fff}
-.act-btn[data-act="fav"][aria-pressed="true"]{background:#b45309;border-color:#b45309;color:#fff}
-.act-btn:disabled{opacity:.35;pointer-events:none}
+.act-btn:hover{background:color-mix(in srgb,var(--fg) 6%,transparent);color:var(--fg)}
+.act-btn:active{transform:scale(.93);background:color-mix(in srgb,var(--fg) 10%,transparent)}
+.act-btn svg{width:16.5px;height:16.5px;display:block;pointer-events:none;flex:none}
+.act-btn[aria-pressed="true"]{background:var(--fg);border-color:transparent;color:var(--surface)}
+.act-btn[data-act="dislike"][aria-pressed="true"]{background:#c53929;border-color:transparent;color:#fff}
+.act-btn[data-act="fav"][aria-pressed="true"]{background:#b45309;border-color:transparent;color:#fff}
+.act-btn[data-act="comment"][aria-pressed="true"]{
+  background:color-mix(in srgb,var(--fg) 12%,transparent);
+  border-color:color-mix(in srgb,var(--fg) 16%,transparent);
+  color:var(--fg);
+}
+.act-btn:disabled{opacity:.32;pointer-events:none}
+
+/* Progressive Blur 光学原语与长卡底边渐进模糊 */
+.pb-layer{
+  position:absolute;inset:0;pointer-events:none;
+  -webkit-backdrop-filter:blur(calc(var(--b,0px) * var(--pb-k,1)));
+  backdrop-filter:blur(calc(var(--b,0px) * var(--pb-k,1)));
+}
+.pb-veil{
+  position:absolute;inset:0;z-index:10;pointer-events:none;
+  border-radius:inherit;overflow:hidden;
+  opacity:0;visibility:hidden;display:none;
+  transition:opacity .35s cubic-bezier(.2,.8,.2,1),visibility .35s cubic-bezier(.2,.8,.2,1);
+  will-change:opacity;
+}
+.pb-veil .pb-tint{position:absolute;inset:0;pointer-events:none}
+.pb-veil[data-dir="bottom"] .pb-tint{
+  background:linear-gradient(to bottom,
+    transparent 12%,
+    color-mix(in srgb,var(--surface) 40%,transparent) 68%,
+    color-mix(in srgb,var(--surface) 72%,transparent) 100%);
+}
+.pb-veil[data-dir="top"] .pb-tint{
+  background:linear-gradient(to top,
+    transparent 12%,
+    color-mix(in srgb,var(--surface) 40%,transparent) 68%,
+    color-mix(in srgb,var(--surface) 72%,transparent) 100%);
+}
+.card-body-wrap{
+  position:relative;flex:1 1 auto;min-height:0;
+  display:flex;flex-direction:column;overflow:hidden;isolation:isolate;
+}
+.card-body-pb{
+  position:absolute;left:0;right:0;bottom:0;height:46px;
+  pointer-events:none;z-index:4;
+  opacity:0;transition:opacity .25s var(--ease);
+}
+.card-body-wrap.has-more-below .card-body-pb{opacity:1}
+.card-body-pb::after{
+  content:"";position:absolute;inset:0;pointer-events:none;
+  background:linear-gradient(to bottom,
+    transparent 0%,
+    color-mix(in srgb,var(--surface) 56%,transparent) 58%,
+    var(--surface) 100%);
+}
 
 /* ================= 手机端（< 680px）：露边居中竖滑吸附卡片流 ================= */
 .topbar{
   position:fixed;top:0;left:0;right:0;z-index:40;
-  padding:max(10px,calc(env(safe-area-inset-top) + 10px)) 12px 8px;
+  padding:var(--topbar-pt,max(12px,calc(env(safe-area-inset-top) + 12px))) 12px 18px;
   pointer-events:none;
 }
 .topbar-in{
@@ -334,8 +366,8 @@ kbd{
   display:flex;align-items:center;justify-content:space-between;gap:8px;
 }
 .cat-bar{
-  position:fixed;top:max(64px,calc(env(safe-area-inset-top) + 64px));left:0;right:0;z-index:35;
-  padding:2px 12px 6px;pointer-events:none;
+  position:fixed;top:var(--topbar-h,calc(max(12px,calc(env(safe-area-inset-top) + 12px)) + 52px));left:0;right:0;z-index:35;
+  padding:2px 12px 14px;pointer-events:none;
 }
 .cat-bar-in{width:100%;max-width:520px;margin:0 auto}
 
@@ -349,7 +381,7 @@ kbd{
 }
 .card-body{
   flex:1 1 auto;min-height:0;overflow-y:auto;overscroll-behavior:auto;
-  padding:15px 16px 14px;display:flex;flex-direction:column;gap:10px;
+  padding:16px 17px 18px;display:flex;flex-direction:column;gap:11px;
   -webkit-overflow-scrolling:touch;
 }
 .card-title{
@@ -357,36 +389,62 @@ kbd{
   text-wrap:balance;word-break:break-word;flex:none;
 }
 .card-foot{
-  padding:10px 14px;border-top:1px solid var(--border);flex:none;
+  padding:7px 14px;border-top:1px solid var(--border);flex:none;
   display:flex;align-items:center;justify-content:space-between;gap:8px;
 }
-.foot-hint{font-size:12px;color:var(--muted);white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
 
 @media (max-width:679px){
+  :root{
+    --topbar-pt:max(12px,calc(env(safe-area-inset-top) + 12px));
+    --topbar-h:calc(var(--topbar-pt) + 52px);
+    --nav-h:var(--topbar-h);
+    --vh:100dvh;
+  }
+  body.has-cat-bar{
+    --nav-h:calc(var(--topbar-h) + 40px);
+  }
   html,body{height:100%;overflow:hidden}
   .topbar{
-    background:linear-gradient(to bottom,var(--bg) 58%,color-mix(in srgb,var(--bg) 82%,transparent) 80%,transparent);
-    padding-bottom:18px;
+    background:linear-gradient(
+      to bottom,
+      var(--bg) 0%,
+      var(--bg) calc(var(--topbar-pt) + 6px),
+      color-mix(in srgb,var(--bg) 86%,transparent) calc(var(--topbar-pt) + 46px),
+      transparent 100%
+    );
+    padding:var(--topbar-pt) 12px 18px;
   }
-  body.has-cat-bar .topbar{background:var(--bg);padding-bottom:6px}
+  body.has-cat-bar .topbar{
+    background:linear-gradient(
+      to bottom,
+      var(--bg) 0%,
+      var(--bg) calc(var(--topbar-pt) + 46px),
+      color-mix(in srgb,var(--bg) 92%,transparent) 100%
+    );
+    padding:var(--topbar-pt) 12px 6px;
+  }
   body.has-cat-bar .cat-bar{
-    background:linear-gradient(to bottom,var(--bg) 58%,transparent);
-    padding-bottom:14px;
+    background:linear-gradient(
+      to bottom,
+      color-mix(in srgb,var(--bg) 92%,transparent) 0%,
+      color-mix(in srgb,var(--bg) 76%,transparent) 58%,
+      transparent 100%
+    );
+    padding:2px 12px 16px;
   }
   .feed{
-    height:100dvh;overflow-y:auto;overflow-x:hidden;
+    height:var(--vh);overflow-y:auto;overflow-x:hidden;
     /* 不在 snap 容器常驻 scroll-behavior:smooth，避免与 Safari 原生惯性吸附打架回弹 */
     scroll-snap-type:y mandatory;
-    scroll-padding-top:max(66px,calc(env(safe-area-inset-top) + 60px));
+    scroll-padding-top:calc(var(--nav-h) + 6px);
     scroll-padding-bottom:max(18px,calc(env(safe-area-inset-bottom) + 12px));
     -webkit-overflow-scrolling:touch;scrollbar-width:none;
     display:flex;flex-direction:column;gap:clamp(22px,4.5dvh,42px);
-    padding:max(120px,calc(50dvh - 115px)) 12px max(140px,calc(50dvh - 115px));
+    padding:max(calc(var(--nav-h) + 28px),calc(var(--vh) * .5 - 115px)) 12px max(140px,calc(var(--vh) * .5 - 115px));
   }
   .feed::-webkit-scrollbar{display:none}
   body.has-cat-bar .feed{
-    scroll-padding-top:max(106px,calc(env(safe-area-inset-top) + 98px));
-    padding-top:max(140px,calc(50dvh - 95px));
+    padding-top:max(calc(var(--nav-h) + 28px),calc(var(--vh) * .5 - 95px));
   }
   .slide{
     flex:none;width:100%;max-width:520px;margin:0 auto;
@@ -395,23 +453,22 @@ kbd{
   }
   .card{
     width:100%;
-    max-height:calc(100dvh - 138px - env(safe-area-inset-top) - env(safe-area-inset-bottom));
+    max-height:calc(var(--vh) - var(--nav-h) - max(18px,calc(env(safe-area-inset-bottom) + 12px)) - 56px);
     background:var(--surface);border-radius:var(--radius);
     box-shadow:var(--card-shadow);
-    display:flex;flex-direction:column;overflow:hidden;position:relative;
-    transform:scale(.955);opacity:.54;
-    transition:transform .24s var(--ease),opacity .24s var(--ease),box-shadow .24s var(--ease);
+    display:flex;flex-direction:column;overflow:hidden;position:relative;isolation:isolate;
+    transform:scale(.958);opacity:.76;
+    transition:transform .35s cubic-bezier(.2,.8,.2,1),opacity .35s cubic-bezier(.2,.8,.2,1),box-shadow .35s cubic-bezier(.2,.8,.2,1);
     will-change:transform,opacity;
   }
-  body.has-cat-bar .card{
-    max-height:calc(100dvh - 176px - env(safe-area-inset-top) - env(safe-area-inset-bottom));
-  }
+  .feed.is-scrolling .card,
+  .feed.is-scrolling .pb-veil{transition:none}
   .slide.is-cur .card{
     transform:scale(1);opacity:1;box-shadow:var(--snap-shadow-cur);
   }
   .slide.is-dismissed .card{opacity:.36}
-  .card-foot .act-btn.icon-only{width:44px;height:44px;min-width:44px;min-height:44px}
-  .card-foot .act-btn svg{width:19px;height:19px}
+  .card-foot .act-btn.icon-only{width:40px;height:40px;min-width:40px;min-height:40px}
+  .card-foot .act-btn svg{width:16.5px;height:16.5px}
   .empty-card{min-height:260px}
 }
 
@@ -457,10 +514,10 @@ kbd{
     background:var(--surface);border-radius:12px;padding:10px 11px;
     box-shadow:var(--card-shadow);cursor:pointer;
     display:flex;flex-direction:column;gap:5px;text-align:left;min-width:0;
-    transition:box-shadow .16s var(--ease),opacity .2s var(--ease);
+    transition:transform .35s cubic-bezier(.2,.8,.2,1),box-shadow .35s cubic-bezier(.2,.8,.2,1),opacity .35s cubic-bezier(.2,.8,.2,1);
   }
-  .row-card:hover{box-shadow:var(--card-shadow-hover)}
-  .row-card.is-selected{box-shadow:var(--card-shadow-active)}
+  .row-card:hover{box-shadow:var(--card-shadow-hover);transform:translateY(-1px)}
+  .row-card.is-selected{box-shadow:var(--card-shadow-active);transform:translateY(-1px)}
   .row-card.is-dismissed{opacity:.42}
   .row-card-title{
     font-size:14px;font-weight:650;letter-spacing:-.015em;line-height:1.32;
@@ -524,13 +581,25 @@ kbd{
     display:flex;align-items:center;justify-content:space-between;gap:10px;
     background:var(--surface);
   }
-  .inspector-foot .act-btn{height:32px;width:32px;min-width:32px;min-height:32px;padding:0;border-color:var(--border);color:var(--muted)}
-  .inspector-foot .act-btn:hover{color:var(--fg);border-color:var(--border-strong)}
-  .inspector-foot .act-btn[aria-pressed="true"]{color:var(--surface);border-color:var(--fg)}
-  .inspector-foot .act-btn[data-act="dislike"][aria-pressed="true"]{color:#fff;border-color:var(--accent)}
-  .inspector-foot .act-btn[data-act="fav"][aria-pressed="true"]{color:#fff;border-color:#b45309}
+  .inspector-foot .act-btn{
+    height:34px;width:34px;min-width:34px;min-height:34px;padding:0;
+    border-color:transparent;background:transparent;
+    color:color-mix(in srgb,var(--muted) 64%,transparent);
+  }
+  .inspector-foot .act-btn:hover{
+    background:color-mix(in srgb,var(--fg) 6%,transparent);
+    border-color:transparent;color:var(--fg);
+  }
+  .inspector-foot .act-btn[aria-pressed="true"]{background:var(--fg);color:var(--surface);border-color:transparent}
+  .inspector-foot .act-btn[data-act="dislike"][aria-pressed="true"]{background:#c53929;color:#fff;border-color:transparent}
+  .inspector-foot .act-btn[data-act="fav"][aria-pressed="true"]{background:#b45309;color:#fff;border-color:transparent}
+  .inspector-foot .act-btn[data-act="comment"][aria-pressed="true"]{
+    background:color-mix(in srgb,var(--fg) 12%,transparent);
+    border-color:color-mix(in srgb,var(--fg) 16%,transparent);
+    color:var(--fg);
+  }
   .inspector-foot .act-btn span{display:none}
-  .inspector-foot .act-btn svg{width:15px;height:15px}
+  .inspector-foot .act-btn svg{width:16px;height:16px}
   .inspector-foot .ext-domain{display:none}
   .inspector-foot-right{display:flex;align-items:center;gap:12px;flex:none}
   .inspector-nav{display:inline-flex;align-items:center;gap:4px}
@@ -686,11 +755,17 @@ kbd{
 .skel-line{height:12px;border-radius:6px;background:var(--surface-2)}
 
 @media (max-width:679px) and (display-mode:standalone),(max-width:679px) and (display-mode:fullscreen){
+  :root{
+    --topbar-pt:max(36px,calc(env(safe-area-inset-top) + 36px));
+    --topbar-h:calc(var(--topbar-pt) + 52px);
+    --vh:100vh;
+  }
   html,body,.feed{height:100vh}
-  .topbar{background:var(--bg);padding-bottom:8px}
 }
 @media (prefers-reduced-motion:reduce){
   *{animation:none!important;transition:none!important;scroll-behavior:auto!important}
+  .row-card:hover,.row-card.is-selected,.card{transform:none!important}
+  .pb-veil{display:none!important}
 }
 </style>
 </head>
@@ -766,6 +841,18 @@ kbd{
   const BOOT_THEMES = /*THEMES_BOOT:START*/null/*THEMES_BOOT:END*/;
   const API_BASE = "";
   const DESKTOP_MQL = window.matchMedia("(min-width: 680px)");
+  const REDUCED_MOTION_MQL = window.matchMedia("(prefers-reduced-motion: reduce)");
+  const IDLE_TIMEOUT_MS = 25000;
+  const DWELL_CAP_MS = 90000;
+  const CHECKPOINT_MS = 12000;
+  const DESKTOP_DETAIL_DWELL_MS = 3500;
+  const QUICK_SKIP_MIN_MS = 250;
+  const COLD_START_GRACE_MS = 2000;
+  const RETURN_READ_MIN_MS = 8000;
+  const RETURN_READ_MAX_MS = 600000;
+  const INTERACT_LIGHT_TOOLS = new Set(["expand_summary", "expand_note", "zoom_image", "card_scroll", "detail_click"]);
+  const INTERACT_STRONG_TOOLS = new Set(["copy_ai", "palette_copy"]);
+  const pageBootAt = Date.now();
 
   const SVG = {
     like: '<svg viewBox="0 0 24 24"><path fill="currentColor" d="M1 21h4V9H1v12zm22-11c0-1.1-.9-2-2-2h-6.31l.95-4.57.03-.32c0-.41-.17-.79-.44-1.06L14.17 1 7.59 7.59C7.22 7.95 7 8.45 7 9v10c0 1.1.9 2 2 2h9c.83 0 1.54-.5 1.84-1.22l3.02-7.05c.09-.23.14-.47.14-.73v-2z"/></svg>',
@@ -825,8 +912,17 @@ kbd{
   let lastFocusBeforeZoom = null;
   let lastFocusBeforeSheet = null;
   let curSlideId = null;
+  let curSlideIdx = -1;
   let curActiveMs = 0;
   let curResumedAt = 0;
+  let lastUserActivityAt = Date.now();
+  let idlePauseTimer = null;
+  let checkpointTimer = null;
+  let desktopDetailTimer = null;
+  let curDesktopUserPickedId = null;
+  let pendingExternalOpen = null;
+  let scrollEndClearTimer = null;
+  const activeBodyObservers = new Set();
   let toastTimer = null;
   let feedSeq = 0;
   let feedAbort = null;
@@ -903,15 +999,130 @@ kbd{
     return out;
   }
 
-  function extractScoreDims(item) {
-    const ms = item.muse_scores || {};
-    const defs = [["info_gap", "信息差"], ["actionability", "可执行"], ["relevance", "相关性"]];
-    const dims = [];
-    for (const [k, label] of defs) {
-      const v = Number(ms[k]);
-      if (Number.isFinite(v) && v > 0) dims.push({ key: k, label, val: Math.min(10, Math.max(0, v)) });
+  function computeExpBlurStops(n, finalBlur, startPct, endPct) {
+    const raw = [];
+    let sumSq = 0;
+    for (let i = 0; i < n; i++) {
+      const bi = Math.pow(2, -5 * (1 - (i + 1) / n));
+      raw.push(bi);
+      sumSq += bi * bi;
     }
-    return dims;
+    const k = finalBlur / Math.sqrt(sumSq);
+    const step = (endPct - startPct) / n;
+    return raw.map((bi, i) => ({
+      blur: (bi * k).toFixed(2) + "px",
+      a: (startPct + i * step).toFixed(2),
+      b: (startPct + (i + 1) * step).toFixed(2),
+    }));
+  }
+
+  const CARD_PB_STOPS = computeExpBlurStops(8, 18, 12, 92);
+  const BODY_PB_STOPS = computeExpBlurStops(6, 10, 0, 100);
+
+  function applyBlurMask(layer, dir, stop) {
+    const grad = `linear-gradient(to ${dir}, transparent ${stop.a}%, #000 ${stop.b}%)`;
+    layer.style.maskImage = grad;
+    layer.style.webkitMaskImage = grad;
+  }
+
+  function mountPbLayers(host, stops, dir, withTint = false) {
+    const frag = document.createDocumentFragment();
+    stops.forEach(stop => {
+      const layer = document.createElement("div");
+      layer.className = "pb-layer";
+      layer.style.setProperty("--b", stop.blur);
+      applyBlurMask(layer, dir, stop);
+      frag.appendChild(layer);
+    });
+    if (withTint) {
+      const tint = document.createElement("div");
+      tint.className = "pb-tint";
+      frag.appendChild(tint);
+    }
+    host.appendChild(frag);
+    host.dataset.mounted = "1";
+    host.dataset.dir = dir;
+  }
+
+  function ensureCardVeil(veil, dir) {
+    if (!veil) return;
+    if (!veil.dataset.mounted) {
+      mountPbLayers(veil, CARD_PB_STOPS, dir, true);
+      return;
+    }
+    if (veil.dataset.dir !== dir) {
+      veil.dataset.dir = dir;
+      veil.querySelectorAll(".pb-layer").forEach((layer, i) => {
+        if (CARD_PB_STOPS[i]) applyBlurMask(layer, dir, CARD_PB_STOPS[i]);
+      });
+    }
+  }
+
+  function createBodyWrap(bodyClassName) {
+    const wrap = document.createElement("div");
+    wrap.className = "card-body-wrap";
+    const body = document.createElement("div");
+    body.className = bodyClassName;
+    const pb = document.createElement("div");
+    pb.className = "card-body-pb";
+    pb.setAttribute("aria-hidden", "true");
+    mountPbLayers(pb, BODY_PB_STOPS, "bottom", false);
+    wrap.append(body, pb);
+    return { wrap, body };
+  }
+
+  function updateBodyOverflow(body) {
+    if (!body || !body.isConnected) return;
+    const wrap = body.parentElement;
+    if (!wrap || !wrap.classList.contains("card-body-wrap")) return;
+    const overflow = body.scrollHeight - body.clientHeight;
+    const remaining = overflow - body.scrollTop;
+    wrap.classList.toggle("has-more-below", overflow > 10 && remaining > 10);
+  }
+
+  function refreshAllBodyOverflow() {
+    feedEl.querySelectorAll(".card-body, .inspector-body").forEach(updateBodyOverflow);
+  }
+
+  function attachBodyScrollMonitor(body, item) {
+    let raf = 0;
+    const sync = () => {
+      raf = 0;
+      updateBodyOverflow(body);
+      if (!item || !body.isConnected) return;
+      const overflow = body.scrollHeight - body.clientHeight;
+      if (overflow > 10) {
+        const depth = Math.max(0, Math.min(1, body.scrollTop / overflow));
+        if (depth > (item._maxScrollDepth || 0)) item._maxScrollDepth = depth;
+        if (depth >= 0.35) {
+          sendInteract(item, "card_scroll", { scroll_depth: Number((item._maxScrollDepth || depth).toFixed(3)) });
+        }
+      }
+    };
+    const schedule = () => {
+      if (!raf) raf = requestAnimationFrame(sync);
+    };
+    body.addEventListener("scroll", schedule, { passive: true });
+    body.addEventListener("load", schedule, true);
+    body._syncOverflow = schedule;
+    if (typeof ResizeObserver !== "undefined") {
+      const ro = new ResizeObserver(schedule);
+      ro.observe(body);
+      activeBodyObservers.add(ro);
+      body._ro = ro;
+    }
+    requestAnimationFrame(sync);
+  }
+
+  function disconnectBodyObserver(container) {
+    if (!container) return;
+    container.querySelectorAll(".card-body, .inspector-body").forEach(el => {
+      if (el._ro) {
+        el._ro.disconnect();
+        activeBodyObservers.delete(el._ro);
+        el._ro = null;
+      }
+    });
   }
 
   function extractDisplayTags(item, limit) {
@@ -992,7 +1203,6 @@ kbd{
     const { isDesign, label, cls } = sourceMeta(item);
     const p = item.payload || {};
     const catLabel = isDesign && DS ? DS.categoryLabel(item.category || p.category, true) : "";
-    const craftBadge = opts.showCraft && isDesign && DS ? DS.formatCraftBadge(p.craft_meta, p.fidelity) : null;
     const topicText = !opts.compact && item.topic && item.topic.toLowerCase() !== String(item.source || "").toLowerCase() ? item.topic : "";
     const timeText = formatRelTime(item.published_at, item.date);
     return `
@@ -1002,9 +1212,6 @@ kbd{
           ${catLabel ? `<span class="src-tag is-accent">${esc(catLabel)}</span>` : (item.focus ? `<span class="src-tag is-accent">${esc(item.focus)}</span>` : "")}
           ${item.author ? `<span class="meta-author">${esc(item.author)}</span>` : ""}
           ${topicText ? `<span class="meta-sep">·</span><span class="meta-topic">${esc(topicText)}</span>` : ""}
-          ${craftBadge ? `<span class="src-tag ${craftBadge.tone === "warn" ? "is-accent" : (craftBadge.tone === "good" ? "is-good" : "is-muted")}">${esc(craftBadge.text)}</span>` : ""}
-          ${item.explore ? `<span class="src-tag is-accent">探索</span>` : ""}
-          ${item.seen_replay ? `<span class="src-tag is-muted">遗珠</span>` : ""}
         </div>
         ${timeText ? `<span class="meta-time" title="${esc(item.date || "")}">${esc(timeText)}</span>` : ""}
       </div>
@@ -1071,7 +1278,7 @@ kbd{
     }
   }
 
-  function postSignal(item, action, extraMeta = {}, value = undefined) {
+  function postSignal(item, action, extraMeta = {}, value = undefined, opts = {}) {
     const srcType = item.channel === "design" ? "design" : (item.channel === "blog" ? "blog" : "news");
     const body = {
       source_type: srcType,
@@ -1093,47 +1300,294 @@ kbd{
     const sUrl = safeUrl(item.url);
     if (sUrl) body.item_url = sUrl;
     if (value !== undefined) body.value = value;
-    return fetch(API_BASE + "/api/signal", {
+    const url = API_BASE + "/api/signal";
+    const json = JSON.stringify(body);
+    if (opts.beacon && typeof navigator !== "undefined" && typeof navigator.sendBeacon === "function") {
+      try {
+        const sameOrigin = !API_BASE || new URL(url, location.href).origin === location.origin;
+        if (sameOrigin && navigator.sendBeacon(url, new Blob([json], { type: "application/json" }))) {
+          return Promise.resolve();
+        }
+      } catch (_) {}
+    }
+    return fetch(url, {
       method: "POST",
       headers: { "Content-Type": "application/json" },
       keepalive: true,
-      body: JSON.stringify(body),
+      body: json,
     }).catch(() => {});
   }
 
-  function getActiveMs() {
-    return curActiveMs + (curResumedAt && !document.hidden ? (Date.now() - curResumedAt) : 0);
+  function interactTier(tool) {
+    if (INTERACT_STRONG_TOOLS.has(tool)) return 3;
+    if (INTERACT_LIGHT_TOOLS.has(tool)) return 1;
+    return 2;
   }
 
-  function setActiveItemForDwell(id) {
-    if (!id || id === curSlideId) return;
-    flushDwell(curSlideId);
+  function sendInteract(item, tool, extraMeta = {}) {
+    if (!item || !tool) return;
+    item._engaged = true;
+    const tier = interactTier(tool);
+    const curTier = item._interactTier || 0;
+    if (!item._interactTools) item._interactTools = new Set();
+    // 后端同条目仅留最新 interact，禁止低权重轻互动覆盖高权重采纳/演示交互
+    if (tier < curTier || item._interactTools.has(tool)) return;
+    item._interactTier = Math.max(curTier, tier);
+    item._interactTools.add(tool);
+    postSignal(item, "interact", { tool, ...extraMeta });
+  }
+
+  function trackOutboundOpen(item, via = "") {
+    if (!item) return;
+    item._engaged = true;
+    item._opened = true;
+    pendingExternalOpen = { item, openedAt: Date.now(), left: false };
+    postSignal(item, "open", via ? { via } : {});
+  }
+
+  function markExternalLeft() {
+    if (pendingExternalOpen && !pendingExternalOpen.left) {
+      pendingExternalOpen.left = true;
+    }
+  }
+
+  function checkExternalReturn() {
+    if (!pendingExternalOpen || document.hidden) return;
+    const { item, openedAt, left } = pendingExternalOpen;
+    const externalMs = Math.round(Date.now() - openedAt);
+    if (externalMs > RETURN_READ_MAX_MS) {
+      pendingExternalOpen = null;
+      return;
+    }
+    if (!left && externalMs < 1500) return;
+    pendingExternalOpen = null;
+    if (externalMs >= RETURN_READ_MIN_MS && externalMs <= RETURN_READ_MAX_MS) {
+      item._engaged = true;
+      item._opened = true;
+      postSignal(item, "open", { via: "return_read", external_ms: externalMs });
+    }
+  }
+
+  function contentReadProfile(item) {
+    if (!item) return { tier: "medium", skipMax: 1200, dwellMin: 6000 };
+    const p = item.payload || {};
+    const isDesign = item.channel === "design";
+    const media = extractNewsMedia(item);
+    const hasVideo = media.some(m => m.isVideo) || Boolean(p.video_src || p.video_b64);
+    const bullets = Array.isArray(p.bullets) ? p.bullets.filter(x => String(x ?? "").trim()) : [];
+    const quote = typeof p.quote === "string" ? p.quote.trim() : "";
+    const sumText = String(item.summary || "").trim();
+    const bodyLen = sumText.length + quote.length + bullets.reduce((n, b) => n + String(b).length, 0);
+    if (isDesign || hasVideo || (bullets.length > 0 && bodyLen >= 180) || bodyLen >= 280) {
+      return { tier: "rich", skipMax: 1300, dwellMin: 7500 };
+    }
+    if (!media.length && !quote && !bullets.length && bodyLen < 90) {
+      return { tier: "short", skipMax: 1100, dwellMin: 4000 };
+    }
+    return { tier: "medium", skipMax: 1200, dwellMin: 6000 };
+  }
+
+  function dwellTier(ms) {
+    if (ms < 4000) return 0;
+    if (ms < 8000) return 1;
+    if (ms < 18000) return 2;
+    if (ms < 45000) return 3;
+    return 4;
+  }
+
+  function shouldResendDwell(item, ms, scrollDepth) {
+    const prevMs = item._lastDwellSentMs || 0;
+    if (ms <= prevMs) return false;
+    if (dwellTier(ms) > dwellTier(prevMs)) return true;
+    if (ms - prevMs >= 8000) return true;
+    if (scrollDepth >= 0.5 && (item._lastDwellScrollDepth || 0) < 0.5) return true;
+    return false;
+  }
+
+  function clearDwellTimers() {
+    clearTimeout(idlePauseTimer);
+    idlePauseTimer = null;
+    clearTimeout(checkpointTimer);
+    checkpointTimer = null;
+    clearTimeout(desktopDetailTimer);
+    desktopDetailTimer = null;
+  }
+
+  function getActiveMs(now = Date.now()) {
+    let elapsed = 0;
+    if (curResumedAt && !document.hidden) {
+      const effectiveEnd = Math.min(now, lastUserActivityAt + IDLE_TIMEOUT_MS);
+      if (effectiveEnd > curResumedAt) elapsed = effectiveEnd - curResumedAt;
+    }
+    return Math.min(DWELL_CAP_MS, Math.max(0, curActiveMs + elapsed));
+  }
+
+  function pauseDwellTimer(now = Date.now()) {
+    if (curResumedAt) {
+      curActiveMs = getActiveMs(now);
+      curResumedAt = 0;
+    }
+    clearDwellTimers();
+  }
+
+  function sendDwellSignal(item, ms, { checkpoint = false, beacon = false } = {}) {
+    const st = item.state || {};
+    const scrollDepth = Number((item._maxScrollDepth || 0).toFixed(3));
+    const meta = { dwell_ms: ms, scroll_depth: scrollDepth };
+    if (checkpoint) meta.checkpoint = true;
+    item._dwellSent = true;
+    item._readSent = true;
+    item._lastDwellSentMs = Math.max(item._lastDwellSentMs || 0, ms);
+    item._lastDwellScrollDepth = Math.max(item._lastDwellScrollDepth || 0, scrollDepth);
+    st.read = true;
+    item.state = st;
+    postSignal(item, "dwell", meta, undefined, { beacon });
+  }
+
+  function scheduleDwellTimers() {
+    clearDwellTimers();
+    if (!curSlideId || document.hidden || !curResumedAt) return;
+    const item = itemMap.get(curSlideId);
+    if (!item) return;
+    const now = Date.now();
+    const curMs = getActiveMs(now);
+    const idleRemaining = Math.max(0, lastUserActivityAt + IDLE_TIMEOUT_MS - now);
+    idlePauseTimer = setTimeout(() => {
+      pauseDwellTimer(Date.now());
+    }, idleRemaining);
+
+    if (!item._checkpointSent && curMs < DWELL_CAP_MS) {
+      const untilCp = Math.max(0, CHECKPOINT_MS - curMs);
+      checkpointTimer = setTimeout(() => {
+        if (!curSlideId || document.hidden || !curResumedAt) return;
+        const activeItem = itemMap.get(curSlideId);
+        if (!activeItem || activeItem._checkpointSent) return;
+        const ms = Math.round(getActiveMs());
+        if (ms >= CHECKPOINT_MS) {
+          activeItem._checkpointSent = true;
+          sendDwellSignal(activeItem, ms, { checkpoint: true, beacon: false });
+        } else {
+          scheduleDwellTimers();
+        }
+      }, untilCp);
+    }
+
+    if (isDesktop && curDesktopUserPickedId === curSlideId && !(item._interactTools && item._interactTools.has("detail_click"))) {
+      const untilDetail = Math.max(0, DESKTOP_DETAIL_DWELL_MS - curMs);
+      desktopDetailTimer = setTimeout(() => {
+        if (!isDesktop || document.hidden || curSlideId !== curDesktopUserPickedId) return;
+        const activeItem = itemMap.get(curSlideId);
+        if (!activeItem) return;
+        const ms = Math.round(getActiveMs());
+        if (ms >= DESKTOP_DETAIL_DWELL_MS) {
+          sendInteract(activeItem, "detail_click", { dwell_ms: ms });
+        } else {
+          scheduleDwellTimers();
+        }
+      }, untilDetail);
+    }
+  }
+
+  let lastActivityThrottleAt = 0;
+  function onUserActivity() {
+    const now = Date.now();
+    if (now - lastActivityThrottleAt < 400) return;
+    lastActivityThrottleAt = now;
+    lastUserActivityAt = now;
+    if (!document.hidden && curSlideId) {
+      if (!curResumedAt && curActiveMs < DWELL_CAP_MS) {
+        curResumedAt = now;
+      }
+      scheduleDwellTimers();
+    }
+  }
+  ["pointerdown", "touchstart", "wheel", "keydown"].forEach(ev => {
+    window.addEventListener(ev, onUserActivity, { passive: true });
+  });
+  window.addEventListener("scroll", onUserActivity, { passive: true, capture: true });
+
+  function setActiveItemForDwell(id, nextIdx = -1, { userPickedDesktop = false } = {}) {
+    if (!id) return;
+    const resolvedNextIdx = nextIdx >= 0 ? nextIdx : loadedItems.findIndex(x => x.item_id === id);
+    if (id === curSlideId) {
+      curSlideIdx = resolvedNextIdx;
+      if (userPickedDesktop) {
+        curDesktopUserPickedId = id;
+        scheduleDwellTimers();
+      }
+      return;
+    }
+    flushDwell(curSlideId, { reason: "switch", prevIdx: curSlideIdx, nextIdx: resolvedNextIdx });
     curSlideId = id;
+    curSlideIdx = resolvedNextIdx;
+    curDesktopUserPickedId = userPickedDesktop ? id : null;
+    const now = Date.now();
     curActiveMs = 0;
-    curResumedAt = document.hidden ? 0 : Date.now();
+    lastUserActivityAt = now;
+    curResumedAt = document.hidden ? 0 : now;
+    scheduleDwellTimers();
   }
 
-  function flushDwell(prevId) {
-    if (!prevId) return;
+  function flushDwell(prevId, opts = {}) {
+    const reason = opts.reason || "switch";
+    const beacon = reason === "hidden" || reason === "pagehide";
+    const keepSession = reason === "hidden";
     const ms = Math.round(getActiveMs());
-    curActiveMs = 0;
-    curResumedAt = 0;
+    if (keepSession) {
+      curActiveMs = ms;
+      curResumedAt = 0;
+      clearDwellTimers();
+    } else {
+      curActiveMs = 0;
+      curResumedAt = 0;
+      curDesktopUserPickedId = null;
+      clearDwellTimers();
+    }
+    if (!prevId) return;
     const item = itemMap.get(prevId);
     if (!item || ms <= 0) return;
     const st = item.state || {};
-    if (ms < 1500 && !st.vote && !st.fav && !item._engaged) {
+    const profile = contentReadProfile(item);
+    const scrollDepth = Number((item._maxScrollDepth || 0).toFixed(3));
+
+    if (ms >= profile.dwellMin) {
+      if (!item._dwellSent) {
+        sendDwellSignal(item, ms, { checkpoint: !!(item._readSent || keepSession), beacon });
+      } else if (shouldResendDwell(item, ms, scrollDepth)) {
+        sendDwellSignal(item, ms, { checkpoint: true, beacon });
+      }
+      return;
+    }
+    if (ms >= profile.skipMax) {
+      if (!item._readSent && !item._dwellSent && !st.read) {
+        item._readSent = true;
+        st.read = true;
+        item.state = st;
+        const meta = { dwell_ms: ms };
+        if (scrollDepth > 0) meta.scroll_depth = scrollDepth;
+        postSignal(item, "read", meta, undefined, { beacon });
+      }
+      return;
+    }
+    // 抗误伤快划：仅在移动端向下前进切卡、非冷启动、停留落在 [250ms, skipMax) 且无任何互动/投票时上报
+    if (
+      reason === "switch" &&
+      !isDesktop &&
+      typeof opts.nextIdx === "number" &&
+      typeof opts.prevIdx === "number" &&
+      opts.prevIdx >= 0 &&
+      opts.nextIdx > opts.prevIdx &&
+      (Date.now() - pageBootAt) >= COLD_START_GRACE_MS &&
+      ms >= QUICK_SKIP_MIN_MS &&
+      ms < profile.skipMax &&
+      !st.vote &&
+      !st.fav &&
+      !item._engaged &&
+      !item._opened &&
+      !item._quickSkipSent
+    ) {
+      item._quickSkipSent = true;
       postSignal(item, "quick_skip", { dwell_ms: ms });
-    } else if (ms >= 1500 && ms < 8000 && !item._readSent && !item._dwellSent && !st.read) {
-      item._readSent = true;
-      st.read = true;
-      item.state = st;
-      postSignal(item, "read", { dwell_ms: ms });
-    } else if (ms >= 8000 && !item._dwellSent) {
-      item._dwellSent = true;
-      item._readSent = true;
-      st.read = true;
-      item.state = st;
-      postSignal(item, "dwell", { dwell_ms: ms });
     }
   }
 
@@ -1254,9 +1708,10 @@ kbd{
     if (zoomClose) zoomClose.focus({ preventScroll: true });
   }
 
-  function openImageZoom(src, alt) {
+  function openImageZoom(src, alt, item = null) {
     const clean = safeUrl(src, false);
     if (!clean) return;
+    if (item) sendInteract(item, "zoom_image");
     lastFocusBeforeZoom = document.activeElement instanceof HTMLElement ? document.activeElement : null;
     feedEl.querySelectorAll("video").forEach(v => { try { v.pause(); } catch (_) {} });
     releaseContainerMedia(zoomStage, null, true);
@@ -1365,17 +1820,15 @@ kbd{
     h2.textContent = item.title;
     body.appendChild(h2);
 
-    const linkUrl = safeUrl(item.url);
+    const triggerOverflowRefresh = () => {
+      if (body._syncOverflow) body._syncOverflow();
+      else requestAnimationFrame(() => updateBodyOverflow(body));
+    };
+
     if (isDesign && DS) {
       const stage = document.createElement("div");
       stage.className = "design-stage";
-      const markEngage = tool => {
-        item._engaged = true;
-        if (!item._interactSent) {
-          item._interactSent = true;
-          postSignal(item, "interact", { tool });
-        }
-      };
+      const markEngage = tool => sendInteract(item, tool);
       const built = DS.createStage(item, {
         thumbnail: false,
         onExpand: () => openZoom(item),
@@ -1396,6 +1849,8 @@ kbd{
         const toggleSum = () => {
           const on = sum.classList.toggle("expanded");
           sum.setAttribute("aria-expanded", on ? "true" : "false");
+          if (on) sendInteract(item, "expand_summary");
+          triggerOverflowRefresh();
         };
         sum.onclick = toggleSum;
         sum.onkeydown = e => {
@@ -1414,6 +1869,10 @@ kbd{
           const fold = document.createElement("details");
           fold.className = "card-why-fold";
           fold.innerHTML = `<summary><span>${esc(p.fresh || p.how)}</span>${DS.icon("chevronDown", 14)}</summary><div class="why-detail">${p.how ? `<div><b>怎么玩：</b>${esc(p.how)}</div>` : ""}${p.fresh ? `<div><b>新鲜点：</b>${esc(p.fresh)}</div>` : ""}</div>`;
+          fold.addEventListener("toggle", () => {
+            if (fold.open) sendInteract(item, "expand_note");
+            triggerOverflowRefresh();
+          });
           body.appendChild(fold);
         }
       }
@@ -1463,6 +1922,7 @@ kbd{
         });
         kb.onclick = () => {
           knobsPanel.style.display = knobsPanel.style.display === "none" ? "grid" : "none";
+          triggerOverflowRefresh();
         };
         dtools.appendChild(kb);
       }
@@ -1481,16 +1941,6 @@ kbd{
         };
         dtools.appendChild(cb);
       }
-      if (!isInspector && linkUrl) {
-        const a = document.createElement("a");
-        a.className = "src-link";
-        a.href = linkUrl;
-        a.target = "_blank";
-        a.rel = "noopener";
-        a.innerHTML = `原站 ${SVG.ext}`;
-        a.onclick = () => { item._engaged = true; postSignal(item, "open"); };
-        dtools.appendChild(a);
-      }
       if (dtools.children.length) body.appendChild(dtools);
       if (knobsPanel) body.appendChild(knobsPanel);
     } else {
@@ -1508,6 +1958,7 @@ kbd{
         const pruneWrap = () => {
           if (!wrap.children.length) wrap.remove();
           else wrap.classList.toggle("is-multi", wrap.children.length > 1);
+          triggerOverflowRefresh();
         };
         mediaItems.forEach(m => {
           if (m.isVideo) {
@@ -1520,6 +1971,7 @@ kbd{
             vid.muted = true;
             vid.preload = "metadata";
             if (m.poster) vid.poster = m.poster;
+            vid.onloadedmetadata = triggerOverflowRefresh;
             vid.onerror = () => {
               if (!vid.getAttribute("src")) return;
               vid.remove();
@@ -1537,21 +1989,14 @@ kbd{
             img.loading = "lazy";
             img.decoding = "async";
             img.referrerPolicy = "no-referrer";
+            img.onload = triggerOverflowRefresh;
             img.onerror = () => { btn.remove(); pruneWrap(); };
-            btn.onclick = () => openImageZoom(m.src, m.alt);
+            btn.onclick = () => openImageZoom(m.src, m.alt, item);
             btn.appendChild(img);
             wrap.appendChild(btn);
           }
         });
         if (wrap.children.length) body.appendChild(wrap);
-      }
-
-      const fit = (item.muse_scores || {}).fit_reason;
-      if (fit) {
-        const wp = document.createElement("div");
-        wp.className = "why-note";
-        wp.innerHTML = `<strong>推荐理由：</strong>${esc(fit)}`;
-        body.appendChild(wp);
       }
 
       const quote = typeof p.quote === "string" ? p.quote.trim() : "";
@@ -1588,24 +2033,7 @@ kbd{
       }
     }
 
-    const dims = extractScoreDims(item);
-    const keyWhy = Array.isArray(item.key_why) ? item.key_why.filter(Boolean).slice(0, 3) : [];
-    if (dims.length || (isInspector && keyWhy.length)) {
-      const sec = document.createElement("div");
-      sec.className = isInspector ? "detail-section" : "";
-      if (!isInspector) sec.style.cssText = "display:flex;flex-direction:column;gap:6px;flex:none";
-      const labelText = `排序依据${keyWhy.length ? ` · 命中「${keyWhy.join(" / ")}」` : ""}`;
-      sec.innerHTML = (isInspector || keyWhy.length ? `<div class="detail-label">${esc(labelText)}</div>` : "") +
-        (dims.length ? `<div class="score-grid">${dims.map(d => `
-          <div class="score-cell">
-            <div class="score-cell-top"><span>${esc(d.label)}</span><strong>${d.val.toFixed(1)}</strong></div>
-            <div class="score-track"><div class="score-fill ${d.val >= 9 ? "hi" : ""}" style="width:${Math.round(d.val * 10)}%"></div></div>
-          </div>
-        `).join("")}</div>` : "");
-      body.appendChild(sec);
-    }
-
-    const showTags = extractDisplayTags(item, isInspector ? 6 : 4);
+    const showTags = extractDisplayTags(item, isInspector ? 5 : 3);
     const metrics = extractMetrics(item);
     if (showTags.length || metrics.length) {
       const metaFoot = document.createElement("div");
@@ -1631,7 +2059,7 @@ kbd{
           `<a href="${esc(a.url)}" target="_blank" rel="noopener">${esc(a.text)}${isInspector && a.host ? ` (${esc(a.host)})` : ""}</a>`
         ).join('<span class="meta-sep">·</span>');
       alsoEl.querySelectorAll("a").forEach(a => {
-        a.onclick = () => { item._engaged = true; postSignal(item, "open", { via: "also" }); };
+        a.onclick = () => trackOutboundOpen(item, "also");
       });
       body.appendChild(alsoEl);
     }
@@ -1649,11 +2077,10 @@ kbd{
 
     const head = document.createElement("div");
     head.className = "card-head";
-    head.innerHTML = renderMetaHtml(item, { compact: true, showCraft: true }) +
+    head.innerHTML = renderMetaHtml(item, { compact: true }) +
       `<span class="slide-count" data-slide-idx="${idx}">${idx + 1}/${loadedItems.length}</span>`;
 
-    const body = document.createElement("div");
-    body.className = "card-body";
+    const { wrap: bodyWrap, body } = createBodyWrap("card-body");
     populateDetailBody(body, item, false);
 
     const foot = document.createElement("div");
@@ -1662,34 +2089,37 @@ kbd{
     grp.className = "act-group";
     grp.append(
       makeActBtn(item, "like", SVG.like, "喜欢", false),
-      makeActBtn(item, "dislike", SVG.dislike, "不喜欢", false),
+      makeActBtn(item, "dislike", SVG.dislike, "少推", false),
       makeActBtn(item, "fav", SVG.fav, "收藏", false),
       makeActBtn(item, "comment", SVG.comment, "短评", false),
     );
     foot.appendChild(grp);
 
     const linkUrl = safeUrl(item.url);
-    if (linkUrl && (item.channel !== "design" || !DS)) {
+    if (linkUrl) {
       const a = document.createElement("a");
       a.className = "src-link";
       a.href = linkUrl;
       a.target = "_blank";
       a.rel = "noopener";
-      a.innerHTML = `查看原文 ${SVG.ext}`;
-      a.onclick = () => { item._engaged = true; postSignal(item, "open"); };
+      a.innerHTML = `${item.channel === "design" ? "原站" : "查看原文"} ${SVG.ext}`;
+      a.onclick = () => trackOutboundOpen(item);
       foot.appendChild(a);
-    } else {
-      const hint = document.createElement("span");
-      hint.className = "foot-hint";
-      hint.textContent = (item.key_why && item.key_why.length) ? "命中 · " + item.key_why[0] : "上滑下一条";
-      foot.appendChild(hint);
     }
 
-    card.append(head, body, foot);
+    const veil = document.createElement("div");
+    veil.className = "pb-veil";
+    veil.setAttribute("aria-hidden", "true");
+
+    card.append(head, bodyWrap, foot, veil);
+    attachBodyScrollMonitor(body, item);
     sec.onclick = e => {
-      if (e.target.closest("button,a,input,select,summary,video")) return;
       if (!sec.classList.contains("is-cur")) {
-        scrollSlideToCenter(sec, "smooth");
+        if (!e.target.closest(".cta-btn")) {
+          e.preventDefault();
+          scrollSlideToCenter(sec, "smooth");
+        }
+        return;
       }
     };
     sec.appendChild(card);
@@ -1711,7 +2141,7 @@ kbd{
     const cs = getComputedStyle(feedEl);
     const padTop = parseFloat(cs.scrollPaddingTop);
     const padBottom = parseFloat(cs.scrollPaddingBottom);
-    const fallbackTop = document.body.classList.contains("has-cat-bar") ? 106 : 66;
+    const fallbackTop = document.body.classList.contains("has-cat-bar") ? 110 : 70;
     return {
       top: Number.isFinite(padTop) && padTop > 0 ? padTop : fallbackTop,
       bottom: Number.isFinite(padBottom) && padBottom > 0 ? padBottom : 18,
@@ -1725,19 +2155,36 @@ kbd{
     const slideCenter = sec.offsetTop + sec.offsetHeight / 2;
     const maxScroll = Math.max(0, feedEl.scrollHeight - feedEl.clientHeight);
     const top = Math.max(0, Math.min(maxScroll, slideCenter - snapCenterOffset));
-    feedEl.scrollTo({ top, behavior });
+    feedEl.scrollTo({ top, behavior: REDUCED_MOTION_MQL.matches ? "auto" : behavior });
+  }
+
+  function clearSlideFocusVeil(sec) {
+    if (!sec) return;
+    const card = sec.querySelector(".card");
+    if (card) {
+      card.style.transform = "";
+      card.style.opacity = "";
+    }
+    const veil = sec.querySelector(".pb-veil");
+    if (veil) {
+      veil.style.opacity = "0";
+      veil.style.visibility = "hidden";
+      veil.style.display = "none";
+    }
   }
 
   function commitMobileSlide(sec) {
     if (isDesktop || !sec || !feedEl.contains(sec)) return;
+    if (sec.classList.contains("is-cur")) clearSlideFocusVeil(sec);
     const id = sec.dataset.id;
     if (!id) {
-      flushDwell(curSlideId);
+      flushDwell(curSlideId, { reason: "reset" });
       curSlideId = null;
+      curSlideIdx = -1;
       return;
     }
-    setActiveItemForDwell(id);
     const idx = loadedItems.findIndex(x => x.item_id === id);
+    setActiveItemForDwell(id, idx);
     if (idx >= 0) {
       const dataSlides = feedEl.querySelectorAll(".slide[data-id]");
       dataSlides.forEach((s, sIdx) => {
@@ -1746,9 +2193,11 @@ kbd{
       if (loadedItems.length - idx <= 3 && hasMore) fetchMore();
     }
     restoreSlideMedia(sec, itemMap.get(id) || null);
+    const body = sec.querySelector(".card-body");
+    if (body) updateBodyOverflow(body);
   }
 
-  // 按卡片中心到可见吸附区中心的几何距离判定焦点，并在贴顶/贴底时兜底首尾短卡
+  // 按卡片中心到可见吸附区中心的几何距离实时驱动焦点、缩放、透明度与窗口化 8 层渐进模糊
   function syncActiveMobileSlide(immediateCommit = false) {
     if (mobileScrollRaf) {
       cancelAnimationFrame(mobileScrollRaf);
@@ -1760,34 +2209,101 @@ kbd{
     const { top: topInset, bottom: bottomInset } = mobileSnapInsets();
     const feedRect = feedEl.getBoundingClientRect();
     const targetY = feedRect.top + topInset + (feedRect.height - topInset - bottomInset) / 2;
-    const firstRect = slides[0].getBoundingClientRect();
-    const lastRect = slides[slides.length - 1].getBoundingClientRect();
-    let best = null;
+    const rects = slides.map(s => s.getBoundingClientRect());
+    const firstRect = rects[0];
+    const lastRect = rects[rects.length - 1];
+    let bestIdx = 0;
     if (feedEl.scrollTop <= 2 && (firstRect.top + firstRect.height / 2) <= targetY) {
-      best = slides[0];
+      bestIdx = 0;
     } else if (
       feedEl.scrollTop + feedEl.clientHeight >= feedEl.scrollHeight - 2 &&
       (lastRect.top + lastRect.height / 2) >= targetY
     ) {
-      best = slides[slides.length - 1];
+      bestIdx = slides.length - 1;
     } else {
       let bestDist = Infinity;
-      for (const s of slides) {
-        const r = s.getBoundingClientRect();
+      for (let i = 0; i < slides.length; i++) {
+        const r = rects[i];
         const dist = Math.abs((r.top + r.height / 2) - targetY);
         if (dist < bestDist) {
           bestDist = dist;
-          best = s;
+          bestIdx = i;
         }
       }
     }
-    slides.forEach(s => {
-      const isHit = s === best;
-      if (s.classList.contains("is-cur") !== isHit) {
+    const best = slides[bestIdx];
+    const bestRect = rects[bestIdx];
+    const reducedMotion = REDUCED_MOTION_MQL.matches;
+
+    if (!immediateCommit) {
+      feedEl.classList.add("is-scrolling");
+      clearTimeout(scrollEndClearTimer);
+      scrollEndClearTimer = setTimeout(() => feedEl.classList.remove("is-scrolling"), 140);
+    } else {
+      clearTimeout(scrollEndClearTimer);
+      feedEl.classList.remove("is-scrolling");
+    }
+
+    slides.forEach((s, i) => {
+      const isHit = i === bestIdx;
+      const isPrev = i === bestIdx - 1;
+      const isNext = i === bestIdx + 1;
+      const inWindow = Math.abs(i - bestIdx) <= 1;
+      const wasCur = s.classList.contains("is-cur");
+      if (wasCur !== isHit) {
         s.classList.toggle("is-cur", isHit);
         if (!isHit) s.querySelectorAll("video").forEach(v => { try { v.pause(); } catch (_) {} });
       }
+      s.classList.toggle("is-prev", isPrev);
+      s.classList.toggle("is-next", isNext);
+
+      const card = s.querySelector(".card");
+      const veil = s.querySelector(".pb-veil");
+      if (!card) return;
+      const isDismissed = s.classList.contains("is-dismissed");
+      const r = rects[i];
+      const deltaY = (r.top + r.height / 2) - targetY;
+      const normSpan = Math.max(220, (bestRect.height + r.height) * 0.48);
+      const distRatio = Math.max(0, Math.min(1, Math.abs(deltaY) / normSpan));
+
+      if (reducedMotion) {
+        card.style.transform = "";
+        card.style.opacity = isDismissed ? "0.36" : (isHit ? "1" : "0.78");
+        if (veil) {
+          veil.style.opacity = "0";
+          veil.style.visibility = "hidden";
+          veil.style.display = "none";
+        }
+        return;
+      }
+
+      // 焦点卡稳定居中、滚动落定，或因展开说明/拆解/加载图产生轻微高度变化时保持 100% 清晰无闪糊
+      const settledCur = isHit && (immediateCommit || distRatio < 0.03 || (wasCur && distRatio < 0.14));
+      if (settledCur) {
+        card.style.transform = "";
+        card.style.opacity = "";
+      } else {
+        const scale = 1 - 0.042 * distRatio;
+        const baseOpacity = 1 - 0.24 * distRatio;
+        card.style.transform = `scale(${scale.toFixed(4)})`;
+        card.style.opacity = (isDismissed ? Math.min(0.36, baseOpacity) : baseOpacity).toFixed(3);
+      }
+
+      if (veil) {
+        if (!inWindow || settledCur) {
+          veil.style.opacity = "0";
+          veil.style.visibility = "hidden";
+          veil.style.display = "none";
+        } else {
+          const dir = isPrev ? "top" : (isNext ? "bottom" : (deltaY < 0 ? "top" : "bottom"));
+          ensureCardVeil(veil, dir);
+          veil.style.display = "block";
+          veil.style.visibility = "visible";
+          veil.style.opacity = Math.pow(distRatio, 0.85).toFixed(3);
+        }
+      }
     });
+
     clearTimeout(mobileSettleTimer);
     if (immediateCommit) {
       commitMobileSlide(best);
@@ -1803,7 +2319,10 @@ kbd{
 
   feedEl.addEventListener("scroll", scheduleMobileSync, { passive: true });
   feedEl.addEventListener("scrollend", () => syncActiveMobileSlide(true), { passive: true });
-  window.addEventListener("resize", () => { if (!isDesktop) scheduleMobileSync(); }, { passive: true });
+  window.addEventListener("resize", () => {
+    if (!isDesktop) scheduleMobileSync();
+    requestAnimationFrame(refreshAllBodyOverflow);
+  }, { passive: true });
 
   /* ---- 桌面端双栏构建与局部切换 ---- */
   function ensureDesktopShell() {
@@ -1847,7 +2366,6 @@ kbd{
 
     const cleanSum = isDesign && DS && item.summary ? DS.cleanSummary(item.summary, item.title) : (item.summary || "");
     const metrics = extractMetrics(item);
-    const dims = extractScoreDims(item);
     const tags = extractDisplayTags(item, 2);
     const hasMedia = extractNewsMedia(item).length > 0;
     const topicLabel = item.topic && item.topic.toLowerCase() !== String(item.source || "").toLowerCase() ? item.topic : "";
@@ -1855,11 +2373,8 @@ kbd{
     let footLeftHtml = "";
     if (metrics.length) {
       footLeftHtml = renderMetricsHtml(metrics, true);
-    } else if (topicLabel || dims.length) {
-      const parts = [];
-      if (topicLabel) parts.push(esc(topicLabel));
-      if (dims.length) parts.push(`${esc(dims[0].label)} ${dims[0].val.toFixed(1)}`);
-      footLeftHtml = `<span class="num">${parts.join(" · ")}</span>`;
+    } else if (topicLabel) {
+      footLeftHtml = `<span>${esc(topicLabel)}</span>`;
     } else if (tags.length) {
       footLeftHtml = `<span>${tags.map(t => "#" + esc(t)).join("  ")}</span>`;
     }
@@ -1867,7 +2382,7 @@ kbd{
       ? `<span class="row-cue">${SVG.play}可交互</span>`
       : (hasMedia ? `<span class="row-cue">${SVG.img}含附图</span>` : "");
 
-    row.innerHTML = renderMetaHtml(item, { compact: true, showCraft: false }) +
+    row.innerHTML = renderMetaHtml(item, { compact: true }) +
       `<h3 class="row-card-title">${esc(item.title)}</h3>` +
       (cleanSum ? `<p class="row-card-sum">${esc(cleanSum)}</p>` : "") +
       `<div class="row-card-foot"><div class="row-foot-left">${footLeftHtml}${cueHtml}</div></div>`;
@@ -1876,12 +2391,12 @@ kbd{
     quick.className = "row-quick-acts";
     quick.append(
       makeActBtn(item, "like", SVG.like, "喜欢", false),
-      makeActBtn(item, "dislike", SVG.dislike, "不喜欢", false),
+      makeActBtn(item, "dislike", SVG.dislike, "少推", false),
       makeActBtn(item, "fav", SVG.fav, "收藏", false),
     );
     row.querySelector(".row-card-foot").appendChild(quick);
 
-    const onPick = () => selectDesktopItem(item.item_id, true);
+    const onPick = () => selectDesktopItem(item.item_id, true, true);
     row.onclick = e => {
       if (e.target.closest("button,a,input")) return;
       onPick();
@@ -1892,12 +2407,13 @@ kbd{
     return row;
   }
 
-  function selectDesktopItem(id, animate = true) {
+  function selectDesktopItem(id, animate = true, userInitiated = false) {
     if (!isDesktop || !splitInspectorEl) return;
     const item = itemMap.get(id);
     if (!item) return;
     const changed = splitInspectorEl.dataset.itemId !== id;
-    setActiveItemForDwell(id);
+    const idx = loadedItems.findIndex(x => x.item_id === id);
+    setActiveItemForDwell(id, idx, { userPickedDesktop: userInitiated });
     if (splitListEl) {
       splitListEl.querySelectorAll(".row-card").forEach(el => {
         const isSel = el.dataset.id === id;
@@ -1911,18 +2427,17 @@ kbd{
       return;
     }
     const prevInspected = splitInspectorEl.dataset.itemId;
+    disconnectBodyObserver(splitInspectorEl);
     if (prevInspected) releaseContainerMedia(splitInspectorEl, prevInspected, true);
     splitInspectorEl.innerHTML = "";
     splitInspectorEl.dataset.itemId = id;
 
-    const idx = loadedItems.findIndex(x => x.item_id === id);
     const head = document.createElement("div");
     head.className = "inspector-head";
-    head.innerHTML = renderMetaHtml(item, { compact: false, showCraft: true }) +
+    head.innerHTML = renderMetaHtml(item, { compact: false }) +
       `<span class="slide-count" id="inspector-count">${idx + 1} / ${loadedItems.length}</span>`;
 
-    const body = document.createElement("div");
-    body.className = "inspector-body" + (animate ? " swap-in" : "");
+    const { wrap: bodyWrap, body } = createBodyWrap("inspector-body" + (animate ? " swap-in" : ""));
     populateDetailBody(body, item, true);
 
     const foot = document.createElement("div");
@@ -1945,8 +2460,8 @@ kbd{
       a.href = linkUrl;
       a.target = "_blank";
       a.rel = "noopener";
-      a.innerHTML = `${dom ? `<span class="ext-domain">在 ${esc(dom)} </span>` : ""}查看原文 ${SVG.ext}`;
-      a.onclick = () => { item._engaged = true; postSignal(item, "open"); };
+      a.innerHTML = `${dom ? `<span class="ext-domain">在 ${esc(dom)} </span>` : ""}${item.channel === "design" ? "原站" : "查看原文"} ${SVG.ext}`;
+      a.onclick = () => trackOutboundOpen(item);
       right.appendChild(a);
     }
     const nav = document.createElement("div");
@@ -1973,7 +2488,8 @@ kbd{
     right.appendChild(nav);
     foot.append(grp, right);
 
-    splitInspectorEl.append(head, body, foot);
+    splitInspectorEl.append(head, bodyWrap, foot);
+    attachBodyScrollMonitor(body, item);
     const vid = splitInspectorEl.querySelector(".design-stage video");
     if (vid && !document.hidden) {
       if (DS) {
@@ -2151,6 +2667,10 @@ kbd{
       mobileScrollRaf = 0;
     }
     clearTimeout(mobileSettleTimer);
+    clearTimeout(scrollEndClearTimer);
+    feedEl.classList.remove("is-scrolling");
+    activeBodyObservers.forEach(ro => ro.disconnect());
+    activeBodyObservers.clear();
     if (listSentinelObserver) {
       listSentinelObserver.disconnect();
       listSentinelObserver = null;
@@ -2216,10 +2736,16 @@ kbd{
           requestAnimationFrame(() => {
             if (targetEl) scrollSlideToCenter(targetEl, "auto");
             syncActiveMobileSlide(true);
+            refreshAllBodyOverflow();
           });
         } else {
-          requestAnimationFrame(() => syncActiveMobileSlide(false));
+          requestAnimationFrame(() => {
+            syncActiveMobileSlide(false);
+            refreshAllBodyOverflow();
+          });
         }
+      } else {
+        requestAnimationFrame(refreshAllBodyOverflow);
       }
     }
   }
@@ -2249,6 +2775,7 @@ kbd{
       requestAnimationFrame(() => {
         if (sec) scrollSlideToCenter(sec, "auto");
         syncActiveMobileSlide(true);
+        refreshAllBodyOverflow();
       });
     }
   }
@@ -2329,10 +2856,12 @@ kbd{
   }
 
   function resetFeed(ch) {
-    flushDwell(curSlideId);
+    flushDwell(curSlideId, { reason: "reset" });
     curSlideId = null;
+    curSlideIdx = -1;
     curActiveMs = 0;
     curResumedAt = 0;
+    curDesktopUserPickedId = null;
     cleanupRenderedViews();
     currentChannel = ch;
     renderCategoryBar();
@@ -2353,10 +2882,10 @@ kbd{
       if (idx < 0) idx = 0;
       const next = loadedItems[Math.max(0, Math.min(loadedItems.length - 1, idx + delta))];
       if (!next) return;
-      selectDesktopItem(next.item_id, next.item_id !== curSlideId);
+      selectDesktopItem(next.item_id, next.item_id !== curSlideId, true);
       const row = splitListEl?.querySelector(`.row-card[data-id="${CSS.escape(next.item_id)}"]`);
       if (row) {
-        row.scrollIntoView({ block: "nearest", behavior: "smooth" });
+        row.scrollIntoView({ block: "nearest", behavior: REDUCED_MOTION_MQL.matches ? "auto" : "smooth" });
         if (moveFocus) row.focus({ preventScroll: true });
       }
       return;
@@ -2510,6 +3039,9 @@ kbd{
   };
   if (DESKTOP_MQL.addEventListener) DESKTOP_MQL.addEventListener("change", onBreakpointChange);
   else DESKTOP_MQL.addListener(onBreakpointChange);
+  const onReducedMotionChange = () => { if (!isDesktop) syncActiveMobileSlide(false); };
+  if (REDUCED_MOTION_MQL.addEventListener) REDUCED_MOTION_MQL.addEventListener("change", onReducedMotionChange);
+  else REDUCED_MOTION_MQL.addListener(onReducedMotionChange);
 
   window.addEventListener("keydown", e => {
     if (e.key === "Escape") {
@@ -2535,8 +3067,7 @@ kbd{
       else if (key === "o") {
         const u = safeUrl(curItem.url);
         if (u) {
-          curItem._engaged = true;
-          postSignal(curItem, "open");
+          trackOutboundOpen(curItem);
           window.open(u, "_blank", "noopener");
         }
       }
@@ -2551,27 +3082,32 @@ kbd{
     const fromSlide = !!(item._iframe && item._iframe.contentWindow === e.source);
     const fromZoom = !!(zoomIframe && zoomItemId === item.item_id && zoomIframe.contentWindow === e.source);
     if (!fromSlide && !fromZoom) return;
-    item._engaged = true;
-    if (!item._interactSent) {
-      item._interactSent = true;
-      postSignal(item, "interact", { tool: "demo" });
-    }
+    sendInteract(item, "demo");
   });
+
+  window.addEventListener("blur", markExternalLeft);
+  window.addEventListener("focus", checkExternalReturn);
 
   document.addEventListener("visibilitychange", () => {
     if (document.hidden) {
+      markExternalLeft();
       if (mobileScrollRaf) {
         cancelAnimationFrame(mobileScrollRaf);
         mobileScrollRaf = 0;
       }
       clearTimeout(mobileSettleTimer);
+      clearTimeout(scrollEndClearTimer);
+      feedEl.classList.remove("is-scrolling");
       feedEl.querySelectorAll("video").forEach(v => { try { v.pause(); } catch (_) {} });
-      if (curResumedAt) {
-        curActiveMs += Math.max(0, Date.now() - curResumedAt);
-        curResumedAt = 0;
+      flushDwell(curSlideId, { reason: "hidden" });
+    } else {
+      checkExternalReturn();
+      if (curSlideId && !curResumedAt) {
+        const now = Date.now();
+        lastUserActivityAt = now;
+        if (curActiveMs < DWELL_CAP_MS) curResumedAt = now;
+        scheduleDwellTimers();
       }
-    } else if (curSlideId && !curResumedAt) {
-      curResumedAt = Date.now();
     }
   });
 
@@ -2581,18 +3117,24 @@ kbd{
       mobileScrollRaf = 0;
     }
     clearTimeout(mobileSettleTimer);
-    flushDwell(curSlideId);
+    clearTimeout(scrollEndClearTimer);
+    flushDwell(curSlideId, { reason: "pagehide" });
     curSlideId = null;
+    curSlideIdx = -1;
   });
 
   window.addEventListener("pageshow", e => {
     if (!e.persisted) return;
+    checkExternalReturn();
     if (isDesktop) {
       const id = splitInspectorEl?.dataset.itemId;
       if (id && itemMap.has(id)) {
         curSlideId = id;
+        curSlideIdx = loadedItems.findIndex(x => x.item_id === id);
         curActiveMs = 0;
+        lastUserActivityAt = Date.now();
         curResumedAt = document.hidden ? 0 : Date.now();
+        scheduleDwellTimers();
       }
     } else {
       syncActiveMobileSlide(true);
