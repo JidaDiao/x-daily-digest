@@ -33,7 +33,10 @@ STRATEGIES = ("dual_bakeoff", "dual_critic", "dual_review", "muse_only")
 STAGES = ("evidence_ready", "spec_done", "draft_done", "reviewed", "finalized", "degraded_finalized", "failed")
 TERMINAL_STAGES = ("finalized", "degraded_finalized", "failed")
 PROVIDERS = ("grok", "muse")
-VISUAL_FIRST_CATEGORIES = frozenset({"card", "color_surface", "typography", "layout", "navigation"})
+# 由调用方执行超时，服务端只返回预算，不持有任何模型凭据。
+GROK_TIMEOUTS = {"blueprint": 180, "batch_review": 180, "visual_critic": 180, "generation": 210}
+MUSE_VERIFIED = 75.0
+DUAL_VERIFIED = 78.0
 
 RUBRIC_WEIGHTS: dict[str, float] = {
     "color_tone": 0.20,
@@ -501,6 +504,76 @@ def _has_ref_media(evidence: dict) -> bool:
     )
 
 
+def has_token_stage(item: dict) -> bool:
+    """只接受舞台实际能显示的不同颜色或字阶。"""
+    if item.get("category") == "color_surface":
+        palette = item.get("palette")
+        if not isinstance(palette, list):
+            return False
+        colors = set()
+        for entry in palette:
+            raw = entry.get("hex") if isinstance(entry, dict) else entry
+            if not isinstance(raw, str) or not re.fullmatch(r"#(?:[\da-f]{3}|[\da-f]{6})", raw.strip(), re.I):
+                return False
+            rgb = raw.strip()[1:].lower()
+            colors.add("".join(c * 2 for c in rgb) if len(rgb) == 3 else rgb)
+        return len(colors) >= 3
+    if item.get("category") == "typography":
+        scale = item.get("type_scale")
+        if not isinstance(scale, list):
+            return False
+        steps = set()
+        for row in scale:
+            size = str(row.get("size") or "").strip().lower() if isinstance(row, dict) else ""
+            match = re.fullmatch(r"(\d*\.?\d+)(px|r?em|pt|%)?", size)
+            if not match or not 0 < float(match[1]) < math.inf:
+                return False
+            steps.add((float(match[1]), match[2] or "px", str(row.get("weight") or "")))
+        return len(steps) >= 2
+    return False
+
+
+def demo_verification_issues(item: dict) -> list[str]:
+    """有复刻且提供了协作记录时，必须同时有明确的硬检通过结果与达标分数。"""
+    meta = item.get("craft_meta")
+    cm = meta if isinstance(meta, dict) else {}
+    scores = cm.get("scores") if isinstance(cm.get("scores"), dict) else {}
+    if str(cm.get("winner") or "").strip().lower() == "media_fallback":
+        return ["craft_media_fallback"]
+
+    issues = []
+    checks = (cm, scores, item)
+    if any(x.get("hard_failures") or ("hard_pass" in x and x["hard_pass"] is not True) for x in checks):
+        issues.append("hard_pass_failed")
+    if meta is None:  # 兼容未接入协作流程的复刻，仍保留显式硬检失败。
+        return issues
+
+    has_score = "final" in scores or "final" in cm
+    if has_score:
+        mode = str(cm.get("mode") or "").strip().lower()
+        threshold = MUSE_VERIFIED if mode == "muse_only" else DUAL_VERIFIED
+        try:
+            final = _finite_float(scores.get("final", cm.get("final")), "final")
+        except (ValueError, OverflowError):
+            issues.append("invalid_verification_score")
+        else:
+            if not threshold <= final <= 100:
+                issues.append("verification_below_threshold")
+    if not has_score or not any("hard_pass" in x for x in checks):
+        issues.append("missing_verification")
+    return issues
+
+
+def default_design_view(item: dict, fidelity: str | None) -> str:
+    if any(str(item.get(k) or "").strip().lower() in ("app", "ios") for k in ("kind", "platform")):
+        return "media"
+    if fidelity != "verified" or item.get("fidelity_issues"):
+        return "media"
+    if str(item.get("demo_html") or "").strip():
+        return "media" if demo_verification_issues(item) else "demo"
+    return "token" if has_token_stage(item) else "media"
+
+
 def _compute_rubric_score(scores: dict) -> float:
     if not isinstance(scores, dict) or not scores:
         raise ValueError("rubric scores must be non-empty object")
@@ -526,6 +599,7 @@ def _format_job(row, blind_for: str | None = None, expose_blind_map: bool = Fals
     is_term = r["stage"] in TERMINAL_STAGES
     out = {
         "job_id": r["job_id"],
+        "grok_timeouts_seconds": dict(GROK_TIMEOUTS),
         "task_type": r["task_type"],
         "target_id": r["target_id"],
         "date": r["date"],
@@ -597,7 +671,9 @@ def create_or_update_job(
     if req_strat not in STRATEGIES:
         raise ValueError(f"invalid strategy: {req_strat}")
     force = bool(doc.get("force"))
-    evidence = doc.get("evidence") if isinstance(doc.get("evidence"), dict) else {}
+    evidence = {k: doc[k] for k in ("kind", "platform", "category") if doc.get(k)}
+    if isinstance(doc.get("evidence"), dict):
+        evidence.update(doc["evidence"])
 
     existing = c.execute("SELECT * FROM design_collab_jobs WHERE job_id=?", (job_id,)).fetchone()
     if existing:
@@ -726,7 +802,6 @@ def _resolve_candidate_key(raw_key: str, blind_map: dict[str, str] | None, requi
 def _finalize_design_craft(rec: dict, payload: dict) -> tuple[str, str | None, float | None, str, str, int, dict]:
     evidence = _jload(rec["evidence_json"], {})
     has_media = _has_ref_media(evidence) or bool(payload.get("has_ref_media"))
-    cat = str(payload.get("category") or evidence.get("category") or "").strip().lower()
     strategy = rec["strategy"]
     metrics_all = _jload(rec["metrics_json"], {})
     rubric = _jload(rec["rubric_json"], {})
@@ -739,6 +814,11 @@ def _finalize_design_craft(rec: dict, payload: dict) -> tuple[str, str | None, f
     }
     present = [k for k, v in artifacts.items() if isinstance(v, dict) and v]
     if not present:
+        stage = {**evidence, **payload}
+        if has_token_stage(stage) and not stage.get("fidelity_issues"):
+            meta = {"mode": strategy, "winner": "token", "scores": {}, "degraded_reason": rec.get("degraded_reason")}
+            status = "degraded_finalized" if strategy == "muse_only" else "finalized"
+            return status, "token", None, "verified", default_design_view(stage, "verified"), int(rec["needs_grok_backfill"] or 0), meta
         if has_media:
             meta = {
                 "mode": strategy, "degraded_reason": rec.get("degraded_reason"),
@@ -754,7 +834,8 @@ def _finalize_design_craft(rec: dict, payload: dict) -> tuple[str, str | None, f
     for cand in present:
         m = metrics_all.get(cand) if isinstance(metrics_all.get(cand), dict) else {}
         has_metrics = bool(m)
-        hard_pass = bool(m.get("hard_pass")) if has_metrics else False
+        hard_pass = (m.get("hard_pass") is True and not m.get("hard_failures")
+                     and not artifacts[cand].get("fidelity_issues"))
         raw_obj = m.get("objective_score", 0.0) if has_metrics else 0.0
         try:
             obj_score = round(_finite_float(raw_obj, f"metrics.{cand}.objective_score", 0.0, 100.0), 2)
@@ -825,43 +906,26 @@ def _finalize_design_craft(rec: dict, payload: dict) -> tuple[str, str | None, f
     rounds = int(payload.get("rounds") or (2 if ("grok" in reviews or "merged" in present) else 1))
     needs_bf = int(rec["needs_grok_backfill"] or 0)
 
-    if strategy == "muse_only":
-        if rec.get("degraded_reason") != "requested_muse_only":
-            needs_bf = 1
-        if elig:
-            win, winfo = elig[0]
-            compact_scores.update(objective=winfo["objective"], final=winfo["final"])
-            if has_media and winfo["final"] >= 60.0:
-                fid = "verified" if winfo["final"] >= 78.0 else "sketch"
-                meta = {"mode": "muse_only", "degraded_reason": rec.get("degraded_reason"), "spec_by": spec_by, "winner": win, "scores": compact_scores, "rounds": rounds}
-                return "degraded_finalized", win, winfo["final"], fid, "media", needs_bf, meta
-            if not has_media and winfo["objective"] >= 82.0 and winfo["final"] >= 78.0:
-                meta = {"mode": "muse_only", "degraded_reason": rec.get("degraded_reason"), "spec_by": spec_by, "winner": win, "scores": compact_scores, "rounds": rounds}
-                return "degraded_finalized", win, winfo["final"], "verified", "demo", needs_bf, meta
-        if has_media:
-            meta = {"mode": "muse_only", "degraded_reason": rec.get("degraded_reason"), "spec_by": spec_by, "winner": "media_fallback", "scores": compact_scores, "rounds": rounds}
-            return "degraded_finalized", "media_fallback", (elig[0][1]["final"] if elig else None), "reference_only", "media", needs_bf, meta
-        top_f = max((v["final"] for v in scoreboard.values()), default=0.0)
-        meta = {"mode": "muse_only", "degraded_reason": rec.get("degraded_reason"), "spec_by": spec_by, "winner": None, "scores": compact_scores, "rounds": rounds}
-        return "failed", None, top_f, "rejected", "media", needs_bf, meta
-
+    solo = strategy == "muse_only"
+    if solo and rec.get("degraded_reason") != "requested_muse_only":
+        needs_bf = 1
+    status = "degraded_finalized" if solo else "finalized"
+    meta = {"mode": strategy, "degraded_reason": rec.get("degraded_reason"), "spec_by": spec_by,
+            "winner": None, "scores": compact_scores, "rounds": rounds}
     if elig:
         win, winfo = elig[0]
         compact_scores.update(objective=winfo["objective"], final=winfo["final"])
-        if winfo["final"] >= 78.0:
-            dview = "media" if (has_media and cat in VISUAL_FIRST_CATEGORIES) else "demo"
-            meta = {"mode": strategy, "degraded_reason": None, "spec_by": spec_by, "winner": win, "scores": compact_scores, "rounds": rounds}
-            return "finalized", win, winfo["final"], "verified", dview, 0, meta
-        if winfo["final"] >= 60.0 and has_media:
-            meta = {"mode": strategy, "degraded_reason": None, "spec_by": spec_by, "winner": win, "scores": compact_scores, "rounds": rounds}
-            return "finalized", win, winfo["final"], "verified", "media", 0, meta
+        final = winfo["final"]
+        if final >= (MUSE_VERIFIED if solo else DUAL_VERIFIED) or (has_media and final >= 60):
+            fid = "verified" if final >= (MUSE_VERIFIED if solo else DUAL_VERIFIED) else "sketch"
+            item = {**evidence, **artifacts[win], **payload}
+            meta.update(winner=win, hard_pass=True)
+            return status, win, final, fid, default_design_view(item, fid), needs_bf, meta
+    top_f = elig[0][1]["final"] if elig else max((v["final"] for v in scoreboard.values()), default=0.0)
     if has_media:
-        top_f = elig[0][1]["final"] if elig else max((v["final"] for v in scoreboard.values()), default=None)
-        meta = {"mode": strategy, "degraded_reason": None, "spec_by": spec_by, "winner": "media_fallback", "scores": compact_scores, "rounds": rounds}
-        return "finalized", "media_fallback", top_f, "reference_only", "media", 0, meta
-    top_f = max((v["final"] for v in scoreboard.values()), default=0.0)
-    meta = {"mode": strategy, "degraded_reason": None, "spec_by": spec_by, "winner": None, "scores": compact_scores, "rounds": rounds}
-    return "failed", None, top_f, "rejected", "media", 0, meta
+        meta["winner"] = "media_fallback"
+        return status, "media_fallback", top_f, "reference_only", "media", needs_bf, meta
+    return "failed", None, top_f, "rejected", "media", needs_bf, meta
 
 
 def submit_stage(

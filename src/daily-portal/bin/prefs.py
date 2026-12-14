@@ -14,10 +14,13 @@ from __future__ import annotations
 import argparse
 import colorsys
 import datetime
+from functools import lru_cache
 import hashlib
 import json
 import math
 import os
+from pathlib import Path
+import posixpath
 import re
 import sqlite3
 import sys
@@ -568,7 +571,8 @@ _DESIGN_TOP_KEYS = (
     "demo_html", "code", "knobs", "video_src", "video_b64", "poster", "preview_img",
     "thumb", "how", "fresh", "params", "ref", "media", "category", "presentation",
     "default_view", "palette", "type_scale", "stage_bg", "demo_scale", "design_width",
-    "craft_meta", "fidelity", "enriched_by",
+    "craft_meta", "fidelity", "fidelity_issues", "enriched_by", "platform",
+    "design_principle", "adapt_notes", "avoid_when", "atoms", "hard_pass", "hard_failures",
 )
 _NEWS_METRIC_KEYS = (
     "stars", "stars_today", "points", "comments", "likes", "reposts",
@@ -730,6 +734,175 @@ def _normalize_news_payload(it: dict, raw_payload: dict) -> dict:
     return _strip_nonfinite(p)
 
 
+DESIGN_V5_DATE = "2026-12-12"
+# VPS 可仅部署 bin/。未同步设计配置或未安装 PyYAML 时仍保护已知目录。
+_DIRECTORY_FALLBACK = frozenset("""
+21st.dev 60fps.design animate-ui.com awwwards.com base-ui.com beautifulwebtype.com behance.net
+bentogrids.com builtformars.com checklist.design codepen.io component.gallery cosmos.so coss.com
+cult-ui.com curated.design darkmodedesign.com datawrapper.de designspells.com designsystems.surf
+dribbble.com flowingdata.com fontpair.co fontshare.com fontsinuse.com footer.design godly.website
+growth.design happyhues.co hover.dev httpster.net kibo-ui.com land-book.com lawsofux.com layers.to
+lucide.dev macmenubar.com macosicons.com magicui.design maxibestof.one minimal.gallery mobbin.com
+motion-primitives.com motion.dev navbar.gallery nicelydone.club observablehq.com ogimage.gallery
+pageflows.com pangrampangram.com phosphoricons.com primer.style reactbits.dev recent.design
+refero.design ripplix.com rive.app river.datawrapper.de saasframe.io saasinterface.com
+screenlane.com screensdesign.com shopify.dev siteinspire.com skiper-ui.com smoothui.dev svgl.app
+tabler.io tremor.so tympanus.net typewolf.com ui-patterns.com ui.aceternity.com uilabs.dev
+uiverse.io userinterface.wiki vercel.com
+""".split())
+_LIST_PARTS = frozenset("""
+    community components examples case-studies browse explore screens flows collections
+    collection gallery inspiration design designs templates ui-elements ui icons apps
+    web ios android macos categories search popular latest featured index index.html
+    home all page pages sites websites resources library docs api polaris codrops river
+    geist introduction r
+""".split())
+
+
+def design_url_parts(url: str) -> tuple[str, str]:
+    try:
+        parsed = urllib.parse.urlsplit(str(url or "").strip())
+        host = (parsed.hostname or "").lower().rstrip(".").removeprefix("www.")
+    except ValueError:
+        return "", ""
+    path = posixpath.normpath("/" + urllib.parse.unquote(parsed.path).strip("/")).lower()
+    return host, path
+
+
+@lru_cache(maxsize=4)
+def _directory_rules(path: Path, mtime_ns: int) -> dict[str, set[str]]:
+    rules = {host: {"/"} for host in _DIRECTORY_FALLBACK}
+    if mtime_ns:
+        try:
+            import yaml
+        except ImportError:
+            return rules
+        try:
+            cfg = yaml.safe_load(path.read_text(encoding="utf-8")) or {}
+            for group in cfg["sources"].values():
+                for site in group.get("sites") or group.get("apps") or [group]:
+                    if site.get("source_type") == "directory":
+                        host, route = design_url_parts(site.get("url"))
+                        if host:
+                            rules.setdefault(host, {"/"}).add(route)
+        except (yaml.YAMLError, OSError, KeyError, AttributeError, TypeError, ValueError) as exc:
+            print(f"[design] 使用内置目录清单 ({type(exc).__name__})", file=sys.stderr)
+    return rules
+
+
+def directory_host(url: str) -> str:
+    host, route = design_url_parts(url)
+    # Rive 和 Vercel 同时提供独立产品与作品目录。
+    prefix = {"rive.app": "/community", "vercel.com": "/geist"}.get(host)
+    if prefix and route != prefix and not route.startswith(prefix + "/"):
+        return ""
+    return host if host in _design_directories() else ""
+
+
+def _design_directories() -> dict[str, set[str]]:
+    root = os.environ.get("DESIGN_ROOT") or Path(__file__).resolve().parents[2] / "design"
+    path = Path(os.environ.get("DESIGN_SOURCES_YAML") or Path(root) / "sources.yaml")
+    try:
+        stamp = path.stat().st_mtime_ns
+    except OSError:
+        stamp = 0
+    return _directory_rules(path, stamp)
+
+
+def is_directory_homepage_url(url: str) -> bool:
+    host = directory_host(url)
+    if not host:
+        return False
+    _, path = design_url_parts(url)
+    if path in _design_directories()[host]:
+        return True
+    parts = path.strip("/").split("/")
+    if len(parts) > 1 and parts[-2] == "page" and parts[-1].isdigit():
+        parts = parts[:-2]
+    return all(segment in _LIST_PARTS for segment in parts)
+
+
+_PLACEHOLDER = re.compile(r"(?:(?:todo|tbd|na|none|null|placeholder|待补充?|待定|待填写?|示例|参数|占位符?|暂无|无)\d*)+")
+
+
+def _content_key(text: str) -> str:
+    """去掉分隔符再识别重复或混用的占位词，例如 TODO / TBD、待补充…。"""
+    compact = re.sub(r"[\W_]+", "", text.casefold())
+    return "" if _PLACEHOLDER.fullmatch(compact) else compact
+
+
+def _has_parameter_value(value) -> bool:
+    if isinstance(value, dict):
+        return any(_has_parameter_value(v) for v in value.values())
+    if isinstance(value, list):
+        return any(_has_parameter_value(v) for v in value)
+    if isinstance(value, str):
+        return bool(_content_key(value))
+    return isinstance(value, int) or (isinstance(value, float) and math.isfinite(value))
+
+
+def _valid_parameter(value) -> str:
+    if isinstance(value, dict):
+        label = value.get("name") or value.get("label") or value.get("key")
+        raw = value.get("value")
+        if not isinstance(label, str) or not label.strip() or not _has_parameter_value(raw):
+            return ""
+        value = f"{label}: {raw}"
+    if not isinstance(value, str):
+        return ""
+    text = " ".join(value.split()).casefold()
+    if len(text) < 3 or not _content_key(text):
+        return ""
+    # 单独检查值，避免用参数名给占位符凑字数。统一对象、全角冒号和空格写法后再去重。
+    parts = re.split(r"[:：=＝]", text, maxsplit=1)
+    if len(parts) == 1:
+        parts = text.split(" ", 1)
+    if len(parts) == 2:
+        label, raw = (s.strip() for s in parts)
+        return f"{label}:{raw}" if label and _content_key(raw) else ""
+    return text
+
+
+def _valid_code(code) -> bool:
+    if not isinstance(code, str):
+        return False
+    body = re.sub(r"/\*.*?\*/|<!--.*?-->", "", code, flags=re.S)
+    lines = [line.strip() for line in body.splitlines()
+             if re.search(r"\w", line) and not line.lstrip().startswith("//")]
+    return (len(set(lines)) >= 4 and len("".join(lines)) >= 40
+            and bool(re.search(r"(?:[\w-]+\s*:\s*\S|<[\w-]+|[=\(\{])", body)))
+
+
+def design_quality_issues(url: str, p: dict) -> list[str]:
+    """v5 构建与入库共享的单条校验。截图无法抵消内容或复刻缺陷。"""
+    issues = []
+    if is_directory_homepage_url(url):
+        issues.append("directory_homepage_rejected")
+    params = p.get("params")
+    if not isinstance(params, list) or len(set(map(_valid_parameter, params)) - {""}) < 2:
+        issues.append("insufficient_params")
+
+    def substantive(key):
+        value = p.get(key)
+        content = _content_key(value) if isinstance(value, str) else ""
+        return len(content) >= 8 and not re.fullmatch(r"(.{1,16})\1+", content)
+
+    if not substantive("design_principle") and not (substantive("how") and substantive("fresh")):
+        issues.append("missing_design_analysis")
+    if p.get("category") in ("color_surface", "typography") and not design_collab.has_token_stage(p):
+        issues.append("insufficient_palette" if p["category"] == "color_surface" else "insufficient_type_scale")
+    if str(p.get("demo_html") or "").strip():
+        if not _valid_code(p.get("code")):
+            issues.append("insufficient_code")
+        issues.extend(design_collab.demo_verification_issues(p))
+    if p.get("fidelity") in ("sketch", "rejected"):
+        issues.append("design_sketch_rejected")
+    reported = p.get("fidelity_issues")
+    if isinstance(reported, list):
+        issues.extend(x[:200] for x in reported if isinstance(x, str) and x.strip())
+    return list(dict.fromkeys(issues))
+
+
 def _normalize_and_assess_design(it: dict, payload: dict, title: str, summary: str, tags: list[str]) -> tuple[dict, str | None, list[str]]:
     """清洗设计载荷（剔除畸形 knobs、补全 8 大类）并评定 fidelity 等级。"""
     p = dict(payload) if isinstance(payload, dict) else {}
@@ -737,9 +910,14 @@ def _normalize_and_assess_design(it: dict, payload: dict, title: str, summary: s
         if pk not in p and it.get(pk) is not None:
             p[pk] = it[pk]
 
-    issues: list[str] = []
     raw_cat = p.get("category") or it.get("category")
     p["category"] = design_synonyms.normalize_category(raw_cat, f"{title} {summary} {' '.join(tags)}")
+
+    dt = str(it.get("date") or it.get("published_at") or datetime.datetime.now(SH).date())[:10]
+    url = it.get("url") or it.get("item_url") or p.get("url")
+    issues = design_quality_issues(url, p) if dt >= DESIGN_V5_DATE else []
+    if dt < DESIGN_V5_DATE and is_directory_homepage_url(url):
+        issues.append("directory_homepage_rejected")
 
     # 仅保留带合法 --var 的 dict knob，过滤类似 ["淡化程度", "行间距"] 的脏数组
     if "knobs" in p:
@@ -765,13 +943,14 @@ def _normalize_and_assess_design(it: dict, payload: dict, title: str, summary: s
             issues.append("invalid_knobs_removed")
 
     has_media = _payload_has_media(p)
-    has_token_stage = (isinstance(p.get("palette"), list) and len(p["palette"]) > 0) or (
-        isinstance(p.get("type_scale"), list) and len(p["type_scale"]) > 0
-    )
+    has_token_stage = design_collab.has_token_stage(p)
     demo = str(p.get("demo_html") or "").strip()
     code_s = str(p.get("code") or "").strip()
 
     if demo:
+        # 历史条目不追补 v5 内容字段，有协作记录的复刻仍按验真结果降级，保留原图。
+        if dt < DESIGN_V5_DATE and p.get("craft_meta") is not None:
+            issues.extend(design_collab.demo_verification_issues(p))
         if not re.search(r"<style\b", demo, re.I):
             issues.append("missing_style_block")
         if len(demo) < 320:
@@ -789,25 +968,25 @@ def _normalize_and_assess_design(it: dict, payload: dict, title: str, summary: s
             )
             if code_eff and "\n" not in code_eff and "<" not in code_eff and "{" not in code_eff:
                 issues.append("pseudocode_snippet")
-        fidelity = "sketch" if issues else str(p.get("fidelity") or "verified")
-        if fidelity == "sketch" and has_media:
-            p["default_view"] = "media"
+    if not (demo or has_media or has_token_stage) and dt >= DESIGN_V5_DATE:
+        issues.append("missing_design_stage")
+    if issues:
+        fidelity = "sketch"
+    elif p.get("fidelity") == "reference_only":
+        fidelity = "reference_only"
+    elif demo or has_token_stage:
+        fidelity = "verified"
     elif has_media:
         fidelity = "reference_only"
         p.setdefault("presentation", "media")
-    elif has_token_stage:
-        fidelity = "verified"
     else:
         fidelity = str(p.get("fidelity") or "") or None
 
     if fidelity:
         p["fidelity"] = fidelity
+        p["default_view"] = design_collab.default_design_view({**p, "kind": it.get("kind") or p.get("kind")}, fidelity)
     if issues:
         p["fidelity_issues"] = issues
-    cm = p.get("craft_meta")
-    if isinstance(cm, dict) and cm.get("mode") == "muse_only" and has_media:
-        # 单模型降级且具备原站实拍时强制首屏呈现原站，防止未复核复刻劝退用户
-        p["default_view"] = "media"
     return p, fidelity, issues
 
 
@@ -851,9 +1030,13 @@ def ingest_feed_items(c, items: list[dict], commit: bool = True, strict_design: 
             ms = {}
 
         # 检查是否同 item_id 已存在（或同 url_norm 且新条目带 Muse 语义分时原地升级）
-        ex_id = c.execute("SELECT item_id, payload FROM feed_items WHERE item_id=?", (iid,)).fetchone()
+        ex_id = c.execute("SELECT item_id, payload, kind, url, url_norm, date FROM feed_items WHERE item_id=?", (iid,)).fetchone()
+        if channel == "design" and ex_id and unorm and unorm != ex_id["url_norm"]:
+            if c.execute("SELECT 1 FROM feed_items WHERE url_norm=? AND item_id<>?", (unorm, iid)).fetchone():
+                stats["duplicates"] += 1
+                continue
         if not ex_id and unorm:
-            ex_url = c.execute("SELECT item_id, muse_scores, payload FROM feed_items WHERE url_norm=? LIMIT 1", (unorm,)).fetchone()
+            ex_url = c.execute("SELECT item_id, muse_scores, payload, kind, url, url_norm, date FROM feed_items WHERE url_norm=? LIMIT 1", (unorm,)).fetchone()
             if ex_url:
                 try:
                     old_ms = json.loads(ex_url["muse_scores"] or "{}")
@@ -887,16 +1070,28 @@ def ingest_feed_items(c, items: list[dict], commit: bool = True, strict_design: 
 
         summary_val = _s(it.get("summary") or it.get("summary_zh") or it.get("why"), 2000)
         if channel == "design":
-            for pk in _DESIGN_TOP_KEYS:
-                if pk not in payload and it.get(pk) is not None:
-                    payload[pk] = it[pk]
-            payload, dfid, dissues = _normalize_and_assess_design(it, payload, title, summary_val or "", tags)
+            # 重试时校验最终持久化的 URL、平台和日期，防止留存旧首页或误降级到历史规则。
+            if ex_id:
+                url = url or ex_id["url"] or ""
+                unorm = unorm or ex_id["url_norm"] or ""
+                dt = ex_id["date"] or dt
+            try:
+                datetime.date.fromisoformat(dt)
+            except ValueError:
+                stats["filtered"] += 1
+                stats["reasons"]["invalid_design_date"] = stats["reasons"].get("invalid_design_date", 0) + 1
+                continue
+            it["kind"] = it.get("kind") or it.get("platform") or (ex_id["kind"] if ex_id else None)
+            payload, dfid, dissues = _normalize_and_assess_design({**it, "date": dt, "url": url}, payload, title, summary_val or "", tags)
             payload = _strip_nonfinite(payload)
             if dissues:
                 stats["warnings"].append({"item_id": iid, "fidelity": dfid, "issues": dissues})
-            if strict_design and dfid == "sketch" and not _payload_has_media(payload):
+            if strict_design and dfid == "sketch" and (dt >= DESIGN_V5_DATE or not _payload_has_media(payload)):
                 stats["filtered"] += 1
-                stats["reasons"]["design_sketch_rejected"] = stats["reasons"].get("design_sketch_rejected", 0) + 1
+                reason = "design_sketch_rejected"
+                if dissues and (dissues[0] == "directory_homepage_rejected" or _payload_has_media(payload)):
+                    reason = dissues[0]
+                stats["reasons"][reason] = stats["reasons"].get(reason, 0) + 1
                 continue
         else:
             payload = _normalize_news_payload(it, payload)
@@ -922,6 +1117,8 @@ def ingest_feed_items(c, items: list[dict], commit: bool = True, strict_design: 
             VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)
             ON CONFLICT(item_id) DO UPDATE SET
               title=excluded.title,
+              url=CASE WHEN excluded.channel='design' THEN excluded.url ELSE feed_items.url END,
+              url_norm=CASE WHEN excluded.channel='design' THEN excluded.url_norm ELSE feed_items.url_norm END,
               summary=coalesce(excluded.summary, feed_items.summary),
               kind=coalesce(excluded.kind, feed_items.kind),
               focus=coalesce(excluded.focus, feed_items.focus),
@@ -1097,18 +1294,19 @@ def _implicit_summary(rows, overrides) -> dict:
     }
 
 
-def preference_brief(c, days: int = 30) -> dict:
+def preference_brief(c, days: int = 30, *, asof=None, for_pool: bool = False) -> dict:
     """为 Muse 与离线打分器生成紧凑、结构化的用户偏好上下文。"""
-    asof = datetime.datetime.now(datetime.timezone.utc)
+    asof = asof or datetime.datetime.now(datetime.timezone.utc)
     since = asof - datetime.timedelta(days=days)
     # 与实时重排共享全量归并结果，避免窗口外的有效票失效或高频上报挤掉窗口内的信号。
     rows = _collapsed_signals(c, asof)
-    fb = _feedback_from_rows(c, rows, asof)
+    fb = _feedback_from_rows(c, rows, asof, include_design_hosts=for_pool)
     recent = [r for r in rows if _parse_ts(r["occurred_at"] or r["ts"]) >= since]
     manual = [
         {"id": r["id"], "polarity": r["polarity"], "scope": r["scope"], "key": r["key"], "text": r["text"]}
         for r in c.execute(
-            "SELECT id,polarity,scope,key,text FROM memories WHERE source='manual' AND status='active' AND invalid_at IS NULL ORDER BY id DESC LIMIT 40"
+            "SELECT id,polarity,scope,key,text FROM memories WHERE source='manual' AND status='active' AND invalid_at IS NULL ORDER BY id DESC LIMIT ?",
+            (-1 if for_pool else 40,),
         )
     ]
     dislike_reasons: dict[str, int] = {}
@@ -1122,7 +1320,8 @@ def preference_brief(c, days: int = 30) -> dict:
         occ = r["occurred_at"] or r["ts"]
         if not meta.get("_vote_superseded"):
             rs_list = meta.get("reasons") or []
-            if r["source_type"] == "design" and r["action"] == "dislike" and "poor_repro" in rs_list and len(poor_repro_items) < 20:
+            if (r["source_type"] == "design" and "poor_repro" in rs_list and len(poor_repro_items) < 20
+                    and (r["action"] == "dislike" or (r["action"] == "rate" and (r["value"] or 3) <= 2))):
                 poor_repro_items.append({
                     "item_id": r["item_id"],
                     "title": (r["title"] or "")[:100],
@@ -1147,6 +1346,17 @@ def preference_brief(c, days: int = 30) -> dict:
                 "note": meta["note"],
                 "date": str(occ)[:10],
             })
+
+    if for_pool:
+        # 不受全频道 Top 20 截断，也不在只读库上初始化协作表。
+        def design_weights(weights):
+            return [{"key": k, "strength": round(v, 3)} for k, v in weights.items() if k.startswith("design_")]
+
+        return {
+            "design_profile": {"liked": design_weights(fb.boost), "avoided": design_weights(fb.penalty)},
+            "design_quality_issues": {"items": poor_repro_items},
+            "manual_rules": manual,
+        }
 
     top_liked = sorted(
         [{"key": k, "strength": round(v, 3)} for k, v in fb.boost.items()],
@@ -1868,13 +2078,26 @@ def feedback_from_db(c, asof=None):
     return _feedback_from_rows(c, _collapsed_signals(c, asof), asof)
 
 
-def _feedback_from_rows(c, rows, asof):
+def _feedback_from_rows(c, rows, asof, *, include_design_hosts=False):
     liked, disliked, trashed = [], [], []
     for r in rows:
         ev = learning.signal_event(r)
         if not ev:
             continue
         side, event = ev
+        if r.get("source_type") == "design":
+            if side != "liked" and set(event["reasons"]) == {"poor_repro"}:
+                continue
+            # 目录作品的作者常为产品名。为源池附加站点钥匙，保留原事件的时间、强度与撤销。
+            if include_design_hosts:
+                host, _ = design_url_parts(r.get("item_url"))
+                key = "design_site:" + host
+                if host and key not in event["keys"]:
+                    event["keys"].append(key)
+                    weights, _ = learning._apply_reasons(side, [key], event["weight"], event["reasons"])
+                    event["key_weights"].update(weights)
+                    if event["require_gate_keys"]:
+                        event["require_gate_keys"].append(key)
         if side == "liked":
             liked.append(event)
         elif side == "disliked":

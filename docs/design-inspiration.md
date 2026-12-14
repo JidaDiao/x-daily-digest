@@ -1,11 +1,33 @@
-# 设计灵感 v5 规范（2026-12-12 起生效）
+# 设计灵感 v5 规范
 
-1. **每日固定 10 条**：平台 `Web` / `macOS` / `App` 配额自由（历史日期 `< 2026-12-12` 兼容旧规则）。
-2. **8 大类均衡覆盖**：每条必填 `category` ∈ `motion | interaction | card | color_surface | typography | layout | navigation | component`；每期 10 条须覆盖 **≥ 5 个不同 `category`**，单个 `category ≤ 3` 条（`tools/fetch_pool.py` 按近 7 天欠账自动生成槽位建议）。
-3. **focus 覆盖**：仍标注 `交互` / `界面` / `兼具`（兼具 ≤ 2 条），要求 **交互 ≥ 4、界面 ≥ 3**。
-4. **原站实拍优先 + 保真门禁**：
-   - `Web` / `macOS` 支持 `presentation`：`media`（原站高清实拍/短录屏）、`hybrid`（实拍 + 高保真双模型复刻，可一键切换 `原站 ↔ 复刻`）、`demo`（含结构化 `palette` / `type_scale` 或高保真交互组件），不再强迫盲搓丑 demo；
-   - 凡含 `demo` 必须先经 `tools/inspect_site.py` 取样、`tools/render_diff.py` 客观验真，具备独立 `<style>`、`len ≥ 320`、绑定 `var(--...)` 的对象数组 `knobs` 与真实可运行 `code`；
-   - 双模型协同（Muse × Grok Bot + 额度耗尽降级 `muse_only`）详见 [dual-llm-protocol.md](dual-llm-protocol.md)。
-5. **多维度源池（`src/design/sources.yaml`）**：覆盖 Mobbin、`web_curated`、`design_engineers`、`color_and_surface`、`typography_editorial`、`cards_layouts_nav`、`icons_and_dataviz`、`macos_apps`，30 天站点冷却。
-6. **防误杀反馈与收藏馆**：前端点 👎 新增 `poor_repro`（`复刻失真`），仅隐藏本卡并归入 `archived` 待重做，不惩罚原站点/标签/品类；独立收藏馆位于 `/vault.html`。
+2026-12-12 起，Muse 每天静默准备 10 条设计灵感。每条聚焦一个可以说明、取样并迁移的设计细节。旧日期沿用原规则。
+
+## 从哪里选
+
+在有只读偏好库的环境运行 `python3 src/design/tools/fetch_pool.py --date YYYY-MM-DD --prefs-db "$PREFS_DB"`。未提供库时仅使用 `design-history.json`。站点和配额以 [sources.yaml](../src/design/sources.yaml) 为准。
+
+| 来源 | 取样和频次 |
+| --- | --- |
+| `direct` / `tool` | 产品、个人作品或独立工具。按域名冷却 30 天，7 天最多 1 条。 |
+| `directory` | 目录只供发现。点进具体组件、作品、screen 或 flow 后记录子页 URL。不同作品可分日入选，同一作品仍冷却 30 天。含目标日的 7 天默认 2 条，每天 1 条。 |
+
+- 只读快照合并赞踩、星级、收藏和撤销。站点偏好结合品类与标签调整排序。目录分数 ≥ 0.5 加 1 条，≥ 1.8 加 2 条，每周上限 4。只有配置了 `favorite_daily` 的高分目录（如 Mobbin）可在同一天取两件不同作品。负分降至每周最多 1 条，强回避和黑名单剔除。单独标记 `poor_repro` 仅隐藏该卡并加入返工队列。
+- 核对 `source_quotas[站名]` 的 `weekly_used`、`weekly_limit`、`daily_used`、`daily_limit`、`preference_score`、`exploration`、`selected` 和 `excluded_reason`。已用量不含本次建议。历史与已入库记录按日、按域名取较大计数。检查 `warnings`，槽位不足时换候选并重新检查配额。
+- `suggested_slots[].sample_sources[0]` 是首选。每组最多 3 条，3 个探索位优先选近 21 天未出场的站点。按 `source_type`、`capture_mode`、`repro_required` 备料。至少 6 条为 `hybrid` 或 `demo`，降级后重新检查。
+- `kind` 可为 Web、macOS、App，比例自由。交互 ≥ 4、界面 ≥ 3、兼具 ≤ 2。覆盖至少 5 类，每类 ≤ 3 条。可选 `motion`、`interaction`、`card`、`color_surface`、`typography`、`layout`、`navigation`、`component`。
+
+## 取样与验真
+
+1. 目录根页、泛列表和查询筛选页不得作为单件推荐。比如从 `21st.dev/community/components` 进入 `21st.dev/r/acme/magnetic-button` 这类具体路径。Mobbin 优先个人 Collections，UI Elements 是搜索入口。App 使用具体界面的原图或原视频。
+2. Web/macOS 按 [HOWTO](../src/design/HOWTO.md) 给 `inspect_site.py` 传入 `--selector`，核对本次 `tokens.json` 的 `capture_scope` 和 `files.crop`。优先用 `crop.png`。只有整屏时按 `viewport` 评估，禁止伪装成局部裁切。
+3. P0 必跑 `grok-blueprint`，再生成、执行 `render_diff.py`、评审并复验修订稿。Grok 蓝图、批审、视觉评审各 180s，生成 210s。熔断时由 Muse 按同一模板提交蓝图并保留补审标记。见[双模型协议](dual-llm-protocol.md)。
+4. 每条写至少两项不同的实测或注明估算的 `params`、`design_principle` 与 `adapt_notes`。校验允许有效的 `how` 和 `fresh` 共同说明原理。分析每个字段至少 8 个非标点文字或数字。交互类仍须填写操作和新鲜点。
+5. `color_surface` 必填 `palette`，至少 3 个不同的 `#RGB` / `#RRGGBB` 字符串或含 `hex` 的对象。`typography` 必填 `type_scale`，至少 2 阶，带正字号 `size`，建议注明单位、字重、行高与字距。
+6. 有 `demo_html` 时，HTML 至少 320 字符，含独立 `<style>`，调参项实际绑定 CSS 变量。提供可复用的 `code`，至少 4 行不同的有效代码、合计至少 40 字符，不用注释或空括号凑行。
+7. 严格构建并用 `strict_design=true` 入库。截图不能免除校验。目录首页返回 `directory_homepage_rejected`。非严格导入的问题条目标 `sketch`，逐条检查 `warnings[].issues`。入库后执行 P2 补标，按 [Muse 协议](muse-protocol.md) 写入原理、迁移建议、检索问句与原子件。
+
+## 首屏与回看
+
+- App/iOS、草图（`sketch`）、仅参考（`reference_only`）或有硬缺陷时，首选 `media`。
+- 其他已验真（`verified`）条目优先展示 `demo_html`，即 `default_view="demo"`。单模型硬检通过且最终分 ≥ 75、双模型达标 ≥ 78 都适用。
+- 没有复刻、具备有效色板或字阶时默认 `token`，包括有对照截图的条目。仅有截图或视频时默认 `media`。首屏选择不删除其他轨道。

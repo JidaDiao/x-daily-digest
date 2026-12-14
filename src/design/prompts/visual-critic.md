@@ -4,6 +4,10 @@
 
 > 在 `dual_bakeoff` 盲评模式下，候选已脱敏为 `Candidate A` 与 `Candidate B`，请严格就图论图、按原站还原度打分，**不要猜测署名**。
 
+视觉评审超时 180s，独立生成任务超时 210s。必须有 `grok-blueprint` 的蓝图。目录来源需核对具体作品子页和 `--selector` 裁出的 `crop.png`。若 `ref_scope=viewport`，重点对比局部色调、`token_color_score`、色板、动效和调参响应，不因缺少整页导航或页脚而扣分。任何 `hard_failures` 都须返工，附图不豁免。
+
+核对至少两项 `params`、`design_principle` 与 `adapt_notes`。检查配色类 `palette` ≥ 3 色、排版类 `type_scale` ≥ 2 阶。修订稿保留分析字段，代码 ≥ 4 个有效行且 ≥ 40 字符，复验后交 P2 补标。
+
 ## 6 维评分 Rubric（每维 0–10，允许 0.5 步进，严禁友情高分）
 - `color_tone`（20%）：背景、文字对比度、强调色、渐变与原站一致度（原站深色画成浅色 ≤ 2 分）。
 - `typography_spacing`（20%）：字号字重层级、字距行高、留白节奏、圆角同心度与信息密度。

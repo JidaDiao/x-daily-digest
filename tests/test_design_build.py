@@ -216,6 +216,7 @@ class DesignBuildTests(unittest.TestCase):
         try:
             prefs.add_signal(c, {
                 "source_type": "design", "action": "dislike",
+                "ts": "2026-12-10T06:00:00Z",
                 "item_id": "design:2026-12-10:rauno", "title": "Rauno Freiberg · Craft",
                 "author": "Rauno Freiberg", "meta": {"reasons": ["author_mute"]},
             })

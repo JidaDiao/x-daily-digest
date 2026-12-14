@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""每日设计灵感页构建器 v4（2026-12-10 起启用 10 条自由配比新规）。
+"""每日设计灵感页构建器 v5（支持历史 v3/v4 归档）。
 
 用法:
   python3 build.py 2026-12-10 [--allow-short] [--blocks DIR] [--out FILE] [--export-feed FILE] [--check]
@@ -12,7 +12,7 @@
   * focus in ("交互", "界面", "兼具")（兼具 <= 2），要求 交互 >= 4、界面 >= 3；
   * Web / macOS 为可交互 live demo（推荐带 knobs 与 <!--code-->）；
   * App 为 Mobbin 原图/原视频（支持外置 .mp4 data-src 与兼容旧 data-b64）；
-  * 30 天站点冷却 + 元素去重（design-history.json + recommended.md）。
+  * v5 从 2026-12-12 起，目录按具体作品去重，产品按站点冷却。
 """
 from __future__ import annotations
 
@@ -56,6 +56,11 @@ date = A.date
 IS_V3 = "2026-11-01" <= date < "2026-12-10"
 IS_V4 = date >= "2026-12-10"
 IS_V5 = date >= "2026-12-12"
+if IS_V5:
+    sys.path.insert(0, os.path.dirname(SCRIPT_DIR))
+    from dd_common.paths import portal_bin_dir
+    sys.path.insert(0, str(portal_bin_dir()))
+    import prefs
 TARGET_COUNT = 10 if IS_V4 else (8 if IS_V3 else 4)
 COOLDOWN_DAYS = 30 if IS_V4 else 1
 VALID_CATEGORIES = ("motion", "interaction", "card", "color_surface", "typography", "layout", "navigation", "component")
@@ -161,6 +166,10 @@ def part(s, tag):
 
 
 def site_of(name, url):
+    if IS_V5:
+        host, path = prefs.design_url_parts(url)
+        if host:
+            return host + path if prefs.directory_host(url) else host
     if "mobbin.com" in (url or ""):
         return name.split(" · ")[0].strip().lower()
     p = urlparse(url or "")
@@ -257,7 +266,7 @@ else:
         if fo in ("交互", "兼具"):
             ix += 1
             for fld, lab in (("how", "怎么操作"), ("fresh", "为什么新鲜")):
-                if len((m.get(fld) or "").strip()) < 8:
+                if not isinstance(m.get(fld), str) or len(m[fld].strip()) < 8:
                     ERR.append(f"{f}: 交互类要写 meta.{fld}（「{lab}」一句话，≥8 字）")
         if fo in ("界面", "兼具"):
             ui += 1
@@ -293,6 +302,15 @@ else:
                 WARN.append(f"{f}: 缺少 v5 meta.category（--allow-short 暂放行）")
 
         pres = _effective_presentation(m, d)
+        if IS_V5:
+            # App 的 demo 区块是原始图像/录像外壳，不导出为 demo_html。
+            demo = d if k in ("Web", "macOS") and pres != "media" else ""
+            issues = prefs.design_quality_issues(
+                m.get("url"), {**m, "category": cat, "demo_html": demo, "code": code_txt}
+            )
+            if issues:
+                (ERR if strict_v5_mode else WARN).append(f"{f}: {', '.join(issues)}")
+                m.update(fidelity="sketch", fidelity_issues=issues, default_view="media")
         has_token_stage = bool(m.get("palette") or m.get("type_scale"))
         if pres not in VALID_PRESENTATIONS:
             ERR.append(f"{f}: meta.presentation 必须是 {list(VALID_PRESENTATIONS)} 之一，现在是 {pres!r}")
@@ -375,7 +393,11 @@ else:
             if not IS_V4 and ents:
                 ents = [max(ents, key=lambda r: r["date"])]
             for row in ents:
-                psites |= {str(x).lower() for x in (row.get("sites") or [])}
+                for x in row.get("sites") or []:
+                    site = str(x).lower()
+                    if IS_V5 and "." in site:
+                        site = site_of(site, site if "://" in site else "https://" + site)
+                    psites.add(site)
                 pel |= {str(x).lower() for x in (row.get("elements") or [])}
         except Exception:
             pass
@@ -687,7 +709,8 @@ if A.export_feed:
             "motion_level", "surface_tone", "design_principle",
             "retrieval_queries", "adapt_notes", "avoid_when", "atoms",
             "presentation", "default_view", "stage_bg", "demo_scale",
-            "design_width", "palette", "type_scale", "fidelity", "craft_meta", "enriched_by",
+            "design_width", "palette", "type_scale", "fidelity", "fidelity_issues", "craft_meta", "enriched_by",
+            "hard_pass", "hard_failures", "platform",
         ):
             if m.get(opt_k) is not None:
                 payload[opt_k] = m[opt_k]

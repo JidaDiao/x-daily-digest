@@ -183,7 +183,7 @@ class DesignCollabTests(unittest.TestCase):
         self.assertLessEqual(fin["craft_meta"]["scores"]["muse"], 45.0)
 
     def test_dual_critic_keeps_better_draft_and_thresholds(self):
-        # 修订版 hard_pass=False 时回保留原 muse 初稿；60..77 有实拍锁回 media
+        # 修订版硬失败，保留原初稿。未达到双模型验真阈值时仍为草图。
         j = dc.create_or_update_job(
             self.c,
             {"task_type": "design_craft", "target_id": "design:2026-12-12:card1", "evidence": {"poster": "x.png", "category": "motion"}},
@@ -198,7 +198,7 @@ class DesignCollabTests(unittest.TestCase):
         fin = dc.submit_stage(self.c, j["job_id"], "finalize", "system", {"category": "motion"}, now_utc=self.t0)
         self.assertEqual(fin["winner"], "muse")
         self.assertEqual(fin["default_view"], "media")
-        self.assertEqual(fin["fidelity"], "verified")
+        self.assertEqual(fin["fidelity"], "sketch")
 
         # < 60 有实拍退 pure media
         j2 = dc.create_or_update_job(
@@ -219,7 +219,7 @@ class DesignCollabTests(unittest.TestCase):
         self.assertEqual(fin3["winner"], "media_fallback")
 
     def test_midflight_degrade_muse_only_gates_and_scorecard(self):
-        # 有实拍时 muse_only 一律锁死 default_view=media
+        # 降级保留补审标记，已验真候选优先展示复刻。
         j1 = dc.create_or_update_job(self.c, {"task_type": "design_craft", "target_id": "design:2026-12-12:d1", "evidence": {"crop": "a.png"}}, now_utc=self.t0)
         deg = dc.submit_stage(self.c, j1["job_id"], "spec", "system", degrade=True, error_info={"http_status": 402, "message": "额度已用完"}, now_utc=self.t0)
         self.assertEqual(deg["strategy"], "muse_only")
@@ -227,16 +227,17 @@ class DesignCollabTests(unittest.TestCase):
         dc.submit_stage(self.c, j1["job_id"], "muse_draft", "muse", {"demo_html": "<style></style>", "metrics": {"hard_pass": True, "objective_score": 90}}, now_utc=self.t0)
         fin1 = dc.submit_stage(self.c, j1["job_id"], "finalize", "system", {"category": "interaction"}, now_utc=self.t0)
         self.assertEqual(fin1["stage"], "degraded_finalized")
-        self.assertEqual(fin1["default_view"], "media")
+        self.assertEqual(fin1["default_view"], "demo")
+        self.assertTrue(fin1["rubric"]["craft_meta"]["hard_pass"])
         self.assertTrue(fin1["needs_grok_backfill"])
 
-        # 无实拍：81 分淘汰，82 分放行
+        # 无实拍也按同一单模型阈值判断，低分没有可回退的素材。
         j_low = dc.create_or_update_job(self.c, {"task_type": "design_craft", "target_id": "design:2026-12-12:d2"}, now_utc=self.t0)
-        dc.submit_stage(self.c, j_low["job_id"], "muse_draft", "muse", {"demo_html": "<style></style>", "metrics": {"hard_pass": True, "objective_score": 81}}, now_utc=self.t0)
+        dc.submit_stage(self.c, j_low["job_id"], "muse_draft", "muse", {"demo_html": "<style></style>", "metrics": {"hard_pass": True, "objective_score": 74}}, now_utc=self.t0)
         self.assertEqual(dc.submit_stage(self.c, j_low["job_id"], "finalize", "system", {}, now_utc=self.t0)["stage"], "failed")
 
         j_ok = dc.create_or_update_job(self.c, {"task_type": "design_craft", "target_id": "design:2026-12-12:d3"}, now_utc=self.t0)
-        dc.submit_stage(self.c, j_ok["job_id"], "muse_draft", "muse", {"demo_html": "<style></style>", "metrics": {"hard_pass": True, "objective_score": 82}}, now_utc=self.t0)
+        dc.submit_stage(self.c, j_ok["job_id"], "muse_draft", "muse", {"demo_html": "<style></style>", "metrics": {"hard_pass": True, "objective_score": 75}}, now_utc=self.t0)
         self.assertEqual(dc.submit_stage(self.c, j_ok["job_id"], "finalize", "system", {}, now_utc=self.t0)["default_view"], "demo")
 
         # 关联 poor_repro 统计进 model_scorecard
@@ -245,6 +246,30 @@ class DesignCollabTests(unittest.TestCase):
         self.assertEqual(sc["grok"]["state"], "open")
         self.assertEqual(sc["poor_repro_by_winner"].get("muse"), 1)
         self.assertGreaterEqual(sc["pending_backfill"], 2)
+
+    def test_craft_default_view_and_timeout_contract(self):
+        cases = [
+            ({"kind": "Web", "category": "card"}, 75, "verified", "demo"),
+            ({"kind": "Web", "category": "layout"}, 74.9, "sketch", "media"),
+            ({"platform": "iOS"}, 96, "verified", "media"),
+            ({"kind": "App"}, 98, "verified", "media"),
+            ({"category": "color_surface", "palette": ["#123", "#456", "#789"]}, None, "verified", "token"),
+            ({"category": "typography", "type_scale": [{"size": "16px"}, {"size": "24px"}]}, None, "verified", "token"),
+        ]
+        for n, (evidence, score, fidelity, view) in enumerate(cases):
+            with self.subTest(n=n):
+                j = dc.create_or_update_job(self.c, {
+                    "target_id": f"design:view-{n}", "strategy": "muse_only", "evidence": {**evidence, "crop": "ref.png"},
+                }, now_utc=self.t0)
+                self.assertEqual(j["grok_timeouts_seconds"], {
+                    "blueprint": 180, "batch_review": 180, "visual_critic": 180, "generation": 210,
+                })
+                if score:
+                    dc.submit_stage(self.c, j["job_id"], "muse_draft", "muse", {
+                        "demo_html": "<style></style>", "metrics": {"hard_pass": True, "objective_score": score},
+                    }, now_utc=self.t0)
+                result = dc.submit_stage(self.c, j["job_id"], "finalize", "system", {}, now_utc=self.t0)
+                self.assertEqual((result["fidelity"], result["default_view"]), (fidelity, view))
 
     def test_collab_http_requires_full_token(self):
         with mock.patch.object(api, "TOKEN", "admin-tok"), mock.patch.object(api, "VAULT_TOKEN", "ro-tok"), mock.patch.object(api, "pdb", lambda: prefs.connect(str(self.db_path))):

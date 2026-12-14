@@ -8,7 +8,7 @@
   - shot.png          视口 2x 高清截图（若指定 --selector 另输出 crop.png）
   - clip.mp4          当 --record-sec > 0 且本机可用 ffmpeg 时输出压制后的循环短录屏
   - dom_excerpt.html  目标区域精简脱敏 DOM（去除 script/noscript/追踪属性，≤ 12 KB）
-  - tokens.json       真实 :root CSS 变量、计算样式、高频色值 Top 12、@keyframes 与 cubic-bezier 缓动
+  - tokens.json       capture_scope、真实 :root CSS 变量、计算样式、高频色值 Top 12、@keyframes 与 cubic-bezier 缓动
 """
 from __future__ import annotations
 
@@ -152,6 +152,26 @@ EXTRACT_JS = r"""(selector) => {
 }"""
 
 
+async def _capture_component(page, selector, out_dir):
+    """仅本次成功的局部取样能标记为 component，不能误用上一次残留的 crop.png。"""
+    if not selector:
+        print("[inspect] 未指定 --selector，仅保存 viewport。请定位具体组件后重采 crop.png。", file=sys.stderr)
+        return None
+    from playwright.async_api import Error
+    try:
+        loc = page.locator(selector).first
+        await loc.wait_for(state="visible", timeout=6000)
+        png = await loc.screenshot(timeout=15000)
+    except Error as exc:
+        print(f"[inspect] --selector 取样失败 ({type(exc).__name__})，回退 viewport。", file=sys.stderr)
+        return None
+    if not png:
+        return None
+    path = out_dir / "crop.png"
+    path.write_bytes(png)
+    return path
+
+
 async def inspect(args) -> dict:
     from playwright.async_api import async_playwright
 
@@ -199,14 +219,9 @@ async def inspect(args) -> dict:
                 shot_path = out_dir / "shot.png"
                 await pg.screenshot(path=str(shot_path), timeout=15000)
 
-                crop_path = None
-                if args.selector:
-                    loc = pg.locator(args.selector).first
-                    await loc.wait_for(state="visible", timeout=6000)
-                    crop_path = out_dir / "crop.png"
-                    await loc.screenshot(path=str(crop_path), timeout=15000)
-
-                extracted = await pg.evaluate(EXTRACT_JS, args.selector)
+                crop_path = await _capture_component(pg, args.selector, out_dir)
+                extracted = await pg.evaluate(EXTRACT_JS, args.selector if crop_path else None)
+                extracted["capture_scope"] = "component" if crop_path else "viewport"
                 dom_html = extracted.pop("dom_excerpt", "")
                 (out_dir / "dom_excerpt.html").write_text(dom_html, encoding="utf-8")
 
@@ -265,6 +280,7 @@ def main() -> int:
         res = asyncio.run(inspect(args))
         print(json.dumps({
             "ok": True,
+            "capture_scope": res["capture_scope"],
             "surface_tone": res["surface_tone"],
             "stage_bg": res["stage_bg"],
             "vars_count": len(res["css_vars"]),

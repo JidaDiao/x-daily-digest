@@ -1,5 +1,7 @@
 # Grok Blueprint 提示词（Step 1 · 视觉-源码蓝图）
 
+P0 必跑此步骤，蓝图超时 180s。检查 `source_type` 和最终 URL。目录站必须进入具体组件或作品子页再用 `--selector` 截 `crop.png`。如果收到的是首页、泛列表或登录页，返回 `{"ok":false,"reason":"directory_homepage_rejected"}`，要求更换证据。只有整屏时标 `capture_scope="viewport"` 并点明目标区域。
+
 你将收到某款 Web / macOS 设计的**硬证据包**：
 - 附件图像：`crop.png`（或 `shot.png`，原站 2x 截图）
 - `tokens.json`（真实 `:root` CSS 变量、计算样式、高频色值 Top 12、`@keyframes`、`cubic-bezier`）
@@ -18,10 +20,16 @@
 4. `knobs_spec` 仅列出 1–3 个真正绑定 CSS `var(--...)` 且视觉效果明显的调参项。
 5. 若当前账号配额/额度耗尽，请直接返回：`{"ok":false,"status":"quota_exhausted","error_code":"quota_exhausted","retry_after":null,"message":"..."}`。
 
+6. 给出至少两项实测或注明估算的 `params`，说明 `design_principle` 和 `adapt_notes`，供 P2 补标。配色类列出 ≥ 3 个不同的 `palette` 色值，排版类列出 ≥ 2 阶 `type_scale`。只保留本次取样适用的结构化字段。
+
 ## 输出 JSON Schema
 ```json
 {
   "reproducible": true,
+  "capture_scope": "component",
+  "params": ["圆角 14px（实测）", "过渡 280ms（实测）"],
+  "design_principle": "边缘内缩提供按下反馈并保持文字位置稳定",
+  "adapt_notes": "按按钮高度缩放位移，保持最小点击区域",
   "unreproducible_reason": "",
   "category": "motion|interaction|card|color_surface|typography|layout|navigation|component",
   "surface_tone": "light|dark|dual",
@@ -55,7 +63,7 @@
   "knobs_spec": [
     {"var": "--dim-opacity", "label": "非焦点透明度", "type": "range", "min": 0.15, "max": 0.7, "step": 0.05, "value": 0.32, "unit": ""}
   ],
-  "palette": [{"name": "Canvas", "hex": "#...", "role": "bg"}],
-  "type_scale": [{"label": "Title", "font": "...", "size": "20px", "weight": 600, "tracking": "-0.02em", "line_height": "1.25"}]
+  "palette": [{"name": "Canvas", "hex": "#0c0d10", "role": "bg"}, {"hex": "#222328", "role": "surface"}, {"hex": "#fafafa", "role": "text"}],
+  "type_scale": [{"label": "Title", "size": "20px", "weight": 600, "tracking": "-0.02em", "line_height": "1.25"}, {"label": "Body", "size": "16px", "weight": 400}]
 }
 ```
