@@ -15,9 +15,10 @@
     navigation: { label: "导航层级", short: "导航" },
     component: { label: "控件反馈", short: "控件" },
   };
-  const VISUAL_FIRST_CATS = new Set(["card", "color_surface", "typography", "layout", "navigation"]);
   const KNOB_VAR_RE = /^--?[a-zA-Z0-9_-]+$/;
   const LOCAL_PATH_RE = /^\/(?:design|favorites|api\/vault\/media(?:-file)?)\/[^\s"'<>]+$/i;
+  const HEX_COLOR_RE = /^#(?:[0-9a-f]{3}|[0-9a-f]{6})$/i;
+  const TYPE_SIZE_RE = /^(\d*\.?\d+)(px|r?em|pt|%)?$/i;
 
   const ICONS = {
     expand: '<path d="M15 3h6v6M9 21H3v-6M21 3l-7 7M3 21l7-7"/>',
@@ -540,27 +541,137 @@ setTimeout(()=>{const r=document.querySelector("[data-replay]");if(r){r.classLis
     }
   }
 
-  function pickDefaultTrack(item, tracks) {
-    if (tracks.length === 1) return tracks[0].id;
-    const has = id => tracks.some(t => t.id === id);
-    const dview = String(getField(item, "default_view") || "").toLowerCase();
-    const cm = getField(item, "craft_meta") || {};
-    const fid = String(getField(item, "fidelity") || "").toLowerCase();
-    const cat = String(getField(item, "category") || "").toLowerCase();
-    const kind = String(item.kind || item.platform || "web").toLowerCase();
+  function pickTextField(item, key) {
+    if (!item || typeof item !== "object") return "";
+    const top = item[key];
+    if (top !== undefined && top !== null && String(top).trim() !== "") return String(top).trim();
+    const p = item.payload && typeof item.payload === "object" ? item.payload[key] : null;
+    if (p !== undefined && p !== null && String(p).trim() !== "") return String(p).trim();
+    return "";
+  }
 
-    if (dview === "media" && has("media")) return "media";
-    if (dview === "token" && has("token")) return "token";
-    if (cm.mode === "muse_only" && has("media")) return "media";
-    if (fid === "sketch" && has("media")) return "media";
-    if (dview === "demo" && has("demo")) return "demo";
-    if (kind === "app" || kind === "ios") return has("media") ? "media" : tracks[0].id;
-    if (VISUAL_FIRST_CATS.has(cat)) {
-      if (has("media")) return "media";
-      if (has("token")) return "token";
-      return tracks[0].id;
+  // 与后端 design_collab.has_token_stage 保持同一校验口径，只接受可实际渲染的色板或字阶
+  function hasValidTokenStage(item) {
+    const cat = pickTextField(item, "category").toLowerCase();
+    if (cat === "color_surface") {
+      const palette = getField(item, "palette");
+      if (!Array.isArray(palette)) return false;
+      const colors = new Set();
+      for (const entry of palette) {
+        const raw = (entry && typeof entry === "object" && !Array.isArray(entry)) ? entry.hex : entry;
+        if (typeof raw !== "string") return false;
+        const trimmed = raw.trim();
+        if (!HEX_COLOR_RE.test(trimmed)) return false;
+        const rgb = trimmed.slice(1).toLowerCase();
+        colors.add(rgb.length === 3 ? (rgb[0] + rgb[0] + rgb[1] + rgb[1] + rgb[2] + rgb[2]) : rgb);
+      }
+      return colors.size >= 3;
     }
-    return has("demo") ? "demo" : tracks[0].id;
+    if (cat === "typography") {
+      const scale = getField(item, "type_scale");
+      if (!Array.isArray(scale)) return false;
+      const steps = new Set();
+      for (const row of scale) {
+        if (!row || typeof row !== "object" || Array.isArray(row)) return false;
+        const size = String(row.size ?? "").trim().toLowerCase();
+        const match = size.match(TYPE_SIZE_RE);
+        if (!match) return false;
+        const num = Number(match[1]);
+        if (!Number.isFinite(num) || num <= 0) return false;
+        const unit = match[2] || "px";
+        const weight = String(row.weight || "");
+        steps.add(`${num}|${unit}|${weight}`);
+      }
+      return steps.size >= 2;
+    }
+    return false;
+  }
+
+  function hasHardFidelityDefect(item) {
+    if (!item || typeof item !== "object") return false;
+    const rawIssues = getField(item, "fidelity_issues");
+    if (Array.isArray(rawIssues) && rawIssues.some(x => String(x || "").trim() !== "")) return true;
+    const payload = item.payload && typeof item.payload === "object" ? item.payload : null;
+    const rawCm = getField(item, "craft_meta");
+    const cm = rawCm && typeof rawCm === "object" && !Array.isArray(rawCm) ? rawCm : null;
+    const scores = cm && cm.scores && typeof cm.scores === "object" && !Array.isArray(cm.scores) ? cm.scores : null;
+    for (const box of [item, payload, cm, scores]) {
+      if (!box) continue;
+      if (Array.isArray(box.hard_failures) && box.hard_failures.some(x => String(x || "").trim() !== "")) return true;
+      if (Object.prototype.hasOwnProperty.call(box, "hard_pass") && box.hard_pass !== undefined && box.hard_pass !== null && box.hard_pass !== true) {
+        return true;
+      }
+    }
+    return false;
+  }
+
+  function craftVerificationState(item, cm) {
+    if (!cm || typeof cm !== "object" || Array.isArray(cm)) return "none";
+    if (String(cm.winner || "").trim().toLowerCase() === "media_fallback") return "fallback";
+    const scores = cm.scores && typeof cm.scores === "object" && !Array.isArray(cm.scores) ? cm.scores : {};
+    const rawFinal = scores.final !== undefined ? scores.final : cm.final;
+    if (rawFinal === undefined || rawFinal === null || rawFinal === "" || typeof rawFinal === "boolean") {
+      return "none";
+    }
+    const finalScore = Number(rawFinal);
+    if (!Number.isFinite(finalScore)) return "invalid";
+    const mode = String(cm.mode || "").trim().toLowerCase();
+    const threshold = mode === "muse_only" ? 75 : 78;
+    if (finalScore < threshold || finalScore > 100) return "below_threshold";
+    const hardPass = cm.hard_pass !== undefined ? cm.hard_pass : (scores.hard_pass !== undefined ? scores.hard_pass : getField(item, "hard_pass"));
+    if (mode === "muse_only" && hardPass !== true) return "unverified";
+    return "verified";
+  }
+
+  function pickDefaultTrack(item, tracks) {
+    if (!Array.isArray(tracks) || !tracks.length) return "";
+    if (tracks.length === 1) return tracks[0].id;
+    const src = item && typeof item === "object" ? item : {};
+    const has = id => tracks.some(t => t && t.id === id);
+    const kind = pickTextField(src, "kind").toLowerCase();
+    const platform = pickTextField(src, "platform").toLowerCase();
+    const isApp = kind === "app" || kind === "ios" || platform === "app" || platform === "ios";
+    const fid = pickTextField(src, "fidelity").toLowerCase();
+    const dview = pickTextField(src, "default_view").toLowerCase();
+    const cm = getField(src, "craft_meta");
+    const craftState = craftVerificationState(src, cm);
+    const rawDemo = getField(src, "demo_html");
+    const hasDemoContent = rawDemo === null ? has("demo") : String(rawDemo).trim().length > 0;
+    const hasHardDefect = hasHardFidelityDefect(src);
+
+    // 1. App/iOS、未验真草图/纯参考、失败或存在硬缺陷 -> 强制首选 media
+    if (
+      isApp
+      || fid === "sketch"
+      || fid === "reference_only"
+      || fid === "rejected"
+      || hasHardDefect
+      || craftState === "fallback"
+      || (!fid && (craftState === "below_threshold" || craftState === "invalid"))
+    ) {
+      return has("media") ? "media" : tracks[0].id;
+    }
+
+    // 2. Web / macOS 已验真复刻（含视觉类与 muse_only 高分验真）-> 首选 demo，
+    //    不因旧 default_view="media" 或 craft_meta.mode="muse_only" 锁死回原图。
+    if ((fid === "verified" || (!fid && craftState === "verified")) && has("demo") && hasDemoContent) {
+      return "demo";
+    }
+
+    // 3. 无已验真复刻时，合规 color_surface.palette / typography.type_scale -> 首选 token
+    if ((fid === "verified" || !fid) && has("token") && hasValidTokenStage(src)) {
+      return "token";
+    }
+
+    // 4. 兼容未标注 fidelity 的历史条目：无硬缺陷时尊重原 default_view 或可用 demo
+    if (!fid) {
+      if (dview === "demo" && has("demo") && hasDemoContent) return "demo";
+      if (dview === "media" && has("media")) return "media";
+      if (has("demo") && hasDemoContent) return "demo";
+    }
+
+    // 5. 仅有原图/录像或不符合上述优先条件 -> 首选 media，缺失则回退实际可用轨
+    return has("media") ? "media" : tracks[0].id;
   }
 
   function createStage(item, options = {}) {
@@ -762,7 +873,7 @@ setTimeout(()=>{const r=document.querySelector("[data-replay]");if(r){r.classLis
     return lines.join("\n");
   }
 
-  window.DiaoDesignStage = {
+  const api = {
     CATEGORY_ORDER,
     CATEGORY_META,
     icon,
@@ -772,6 +883,8 @@ setTimeout(()=>{const r=document.querySelector("[data-replay]");if(r){r.classLis
     normalizeKnobs,
     extractMedia,
     buildDemoSrcdoc,
+    hasValidTokenStage,
+    pickDefaultTrack,
     createStage,
     activateVideo,
     releaseMedia,
@@ -780,4 +893,6 @@ setTimeout(()=>{const r=document.querySelector("[data-replay]");if(r){r.classLis
     cleanSummary,
     buildAiPrompt,
   };
+  if (typeof window !== "undefined") window.DiaoDesignStage = api;
+  if (typeof module !== "undefined" && module.exports) module.exports = api;
 })();
