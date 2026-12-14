@@ -166,7 +166,7 @@ test("color_surface and typography prefer demo when verified replica exists, tok
     }, MEDIA_TYPE),
     "token",
   );
-  // Explicit whitespace demo_html counts as no demo -> token
+  // Explicit whitespace demo_html counts as no demo -> token (even with unverified craft_meta, aligned with P3-1)
   assert.equal(
     DS.pickDefaultTrack({
       kind: "Web",
@@ -174,6 +174,54 @@ test("color_surface and typography prefer demo when verified replica exists, tok
       payload: { demo_html: "   ", palette: VALID_PALETTE, fidelity: "verified" },
     }, ALL_PALETTE),
     "token",
+  );
+  assert.equal(
+    DS.pickDefaultTrack({
+      kind: "Web",
+      category: "color_surface",
+      payload: {
+        demo_html: "   ",
+        palette: VALID_PALETTE,
+        fidelity: "verified",
+        craft_meta: { mode: "dual_critic", scores: {} },
+      },
+    }, ALL_PALETTE),
+    "token",
+  );
+  assert.equal(
+    DS.pickDefaultTrack({
+      kind: "Web",
+      category: "typography",
+      payload: {
+        demo_html: " \n\t ",
+        type_scale: VALID_SCALE,
+        fidelity: "verified",
+        craft_meta: { mode: "dual_critic", scores: {} },
+      },
+    }, MEDIA_TYPE),
+    "token",
+  );
+  // Finalized token-only job (no demo_html, craft_meta.winner="token", scores={}) stays token
+  assert.equal(
+    DS.pickDefaultTrack({
+      kind: "Web",
+      category: "color_surface",
+      payload: {
+        palette: VALID_PALETTE,
+        fidelity: "verified",
+        craft_meta: { mode: "dual_critic", winner: "token", scores: {} },
+      },
+    }, MEDIA_TOKEN),
+    "token",
+  );
+  // Whitespace demo_html without compliant token stage falls back to media
+  assert.equal(
+    DS.pickDefaultTrack({
+      kind: "Web",
+      category: "component",
+      payload: { demo_html: "   ", fidelity: "verified", craft_meta: { mode: "dual_critic", scores: {} } },
+    }, MEDIA_DEMO),
+    "media",
   );
   // Same numeric size with distinct font weights counts as 2 distinct type_scale steps
   assert.equal(
@@ -317,6 +365,253 @@ test("App/iOS, sketch, reference_only, rejected, and hard defects always fall ba
 
   for (const tc of cases) {
     assert.equal(DS.pickDefaultTrack(tc.item, tc.tracks), "media", tc.name);
+  }
+});
+
+test("P1-2 & P2-3: unverified craft_meta, media_fallback, and legacy 60-77 verified records fall back to media", () => {
+  const mustMedia = [
+    {
+      name: "qa0: missing fidelity with empty scores craft_meta (dual_critic)",
+      item: {
+        kind: "Web",
+        category: "component",
+        payload: {
+          poster: "/api/vault/media-file/2026-12-14/ref.png",
+          demo_html: SAMPLE_DEMO,
+          craft_meta: { mode: "dual_critic", scores: {} },
+        },
+      },
+      tracks: MEDIA_DEMO,
+    },
+    {
+      name: "qa0 variant: empty craft_meta object without fidelity",
+      item: {
+        kind: "Web",
+        category: "interaction",
+        payload: { demo_html: SAMPLE_DEMO, craft_meta: {} },
+      },
+      tracks: MEDIA_DEMO,
+    },
+    {
+      name: "qa0 variant: verified fidelity with missing scores and hard_pass",
+      item: {
+        kind: "Web",
+        category: "color_surface",
+        payload: {
+          demo_html: SAMPLE_DEMO,
+          palette: VALID_PALETTE,
+          fidelity: "verified",
+          craft_meta: { mode: "dual_critic", scores: {} },
+        },
+      },
+      tracks: ALL_PALETTE,
+    },
+    {
+      name: "qa1: winner=media_fallback without fidelity and empty scores",
+      item: {
+        kind: "Web",
+        category: "component",
+        payload: {
+          poster: "/api/vault/media-file/2026-12-14/ref.png",
+          demo_html: SAMPLE_DEMO,
+          craft_meta: { mode: "dual_critic", winner: "media_fallback", scores: {} },
+        },
+      },
+      tracks: MEDIA_DEMO,
+    },
+    {
+      name: "qa1 high-score: winner=media_fallback even with verified fidelity, hard_pass=true, and final=94",
+      item: {
+        kind: "Web",
+        category: "interaction",
+        payload: {
+          poster: "/api/vault/media-file/2026-12-14/ref.png",
+          demo_html: SAMPLE_DEMO,
+          fidelity: "verified",
+          default_view: "demo",
+          craft_meta: { mode: "dual_critic", winner: "media_fallback", hard_pass: true, scores: { final: 94 } },
+        },
+      },
+      tracks: MEDIA_DEMO,
+    },
+    {
+      name: "P2-3: legacy 68-score dual_critic persisted as fidelity=verified + default_view=media stays media",
+      item: {
+        kind: "Web",
+        category: "interaction",
+        payload: {
+          poster: "/api/vault/media-file/2026-12-12/ref.png",
+          demo_html: SAMPLE_DEMO,
+          fidelity: "verified",
+          default_view: "media",
+          craft_meta: { mode: "dual_critic", winner: "muse", scores: { final: 68 } },
+        },
+      },
+      tracks: MEDIA_DEMO,
+    },
+    {
+      name: "P2-3 with hard_pass=true: dual_critic score=68 below 78 stays media even with fidelity=verified",
+      item: {
+        kind: "Web",
+        category: "interaction",
+        payload: {
+          demo_html: SAMPLE_DEMO,
+          fidelity: "verified",
+          default_view: "media",
+          craft_meta: { mode: "dual_critic", winner: "muse", hard_pass: true, scores: { final: 68 } },
+        },
+      },
+      tracks: MEDIA_DEMO,
+    },
+    {
+      name: "P2-3 boundary: dual_critic score=77.9 with fidelity=verified stays media",
+      item: {
+        kind: "Web",
+        category: "layout",
+        payload: {
+          demo_html: SAMPLE_DEMO,
+          fidelity: "verified",
+          craft_meta: { mode: "dual_critic", winner: "grok", hard_pass: true, scores: { final: 77.9 } },
+        },
+      },
+      tracks: MEDIA_DEMO,
+    },
+    {
+      name: "P2-3 invalid score: NaN / boolean / non-numeric final stays media even with fidelity=verified",
+      item: {
+        kind: "Web",
+        category: "component",
+        payload: {
+          demo_html: SAMPLE_DEMO,
+          fidelity: "verified",
+          craft_meta: { mode: "dual_critic", hard_pass: true, scores: { final: "NaN" } },
+        },
+      },
+      tracks: MEDIA_DEMO,
+    },
+    {
+      name: "boolean scores.final=true rejected as invalid score",
+      item: {
+        kind: "Web",
+        category: "component",
+        payload: {
+          demo_html: SAMPLE_DEMO,
+          fidelity: "verified",
+          craft_meta: { mode: "dual_critic", hard_pass: true, scores: { final: true } },
+        },
+      },
+      tracks: MEDIA_DEMO,
+    },
+    {
+      name: "truthy non-boolean hard_pass=1 rejected as hard defect",
+      item: {
+        kind: "Web",
+        category: "component",
+        payload: {
+          demo_html: SAMPLE_DEMO,
+          fidelity: "verified",
+          craft_meta: { mode: "dual_critic", hard_pass: 1, scores: { final: 88 } },
+        },
+      },
+      tracks: MEDIA_DEMO,
+    },
+    {
+      name: "explicit hard_pass=null rejected as hard defect",
+      item: {
+        kind: "Web",
+        category: "component",
+        payload: {
+          demo_html: SAMPLE_DEMO,
+          fidelity: "verified",
+          craft_meta: { mode: "dual_critic", hard_pass: null, scores: { final: 88 } },
+        },
+      },
+      tracks: MEDIA_DEMO,
+    },
+  ];
+
+  for (const mode of ["muse_only", "dual_bakeoff", "dual_critic", "dual_review"]) {
+    const threshold = mode === "muse_only" ? 75 : 78;
+    mustMedia.push(
+      {
+        name: `${mode}: missing hard_pass despite passing score ${threshold}`,
+        item: {
+          kind: "Web",
+          category: "component",
+          payload: { demo_html: SAMPLE_DEMO, fidelity: "verified", craft_meta: { mode, scores: { final: threshold } } },
+        },
+        tracks: MEDIA_DEMO,
+      },
+      {
+        name: `${mode}: hard_pass=true but missing scores.final`,
+        item: {
+          kind: "Web",
+          category: "component",
+          payload: { demo_html: SAMPLE_DEMO, fidelity: "verified", craft_meta: { mode, hard_pass: true, scores: {} } },
+        },
+        tracks: MEDIA_DEMO,
+      },
+    );
+  }
+
+  for (const tc of mustMedia) {
+    assert.equal(DS.pickDefaultTrack(tc.item, tc.tracks), "media", tc.name);
+  }
+
+  // Fallback when media track is absent on qa0 / qa1 -> first available track
+  assert.equal(
+    DS.pickDefaultTrack(
+      { kind: "Web", category: "color_surface", payload: { demo_html: SAMPLE_DEMO, craft_meta: { mode: "dual_critic", scores: {} } } },
+      [{ id: "token" }, { id: "demo" }],
+    ),
+    "token",
+  );
+  assert.equal(
+    DS.pickDefaultTrack(
+      { kind: "Web", category: "component", payload: { demo_html: SAMPLE_DEMO, craft_meta: { mode: "dual_critic", winner: "media_fallback" } } },
+      [{ id: "demo" }, { id: "token" }],
+    ),
+    "demo",
+  );
+
+  // Compat fields: scores.hard_pass, payload.hard_pass, craft_meta.final, and non-collab verified replica
+  const mustDemo = [
+    {
+      name: "compat scores.hard_pass=true + scores.final=78",
+      item: {
+        kind: "Web",
+        category: "layout",
+        payload: {
+          demo_html: SAMPLE_DEMO,
+          fidelity: "verified",
+          craft_meta: { mode: "dual_critic", scores: { hard_pass: true, final: 78 } },
+        },
+      },
+    },
+    {
+      name: "compat payload.hard_pass=true + craft_meta.final=75 (muse_only)",
+      item: {
+        kind: "Web",
+        category: "interaction",
+        payload: {
+          demo_html: SAMPLE_DEMO,
+          hard_pass: true,
+          default_view: "media",
+          craft_meta: { mode: "muse_only", winner: "muse", final: 75 },
+        },
+      },
+    },
+    {
+      name: "verified replica without craft_meta remains demo",
+      item: {
+        kind: "Web",
+        category: "component",
+        payload: { demo_html: SAMPLE_DEMO, fidelity: "verified", default_view: "media" },
+      },
+    },
+  ];
+  for (const tc of mustDemo) {
+    assert.equal(DS.pickDefaultTrack(tc.item, MEDIA_DEMO), "demo", tc.name);
   }
 });
 

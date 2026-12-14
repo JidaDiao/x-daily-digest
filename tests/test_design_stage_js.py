@@ -92,6 +92,69 @@ class DesignStageJsTests(unittest.TestCase):
             ("reference_only_palette_media", {"category": "color_surface", "palette": VALID_PALETTE, "fidelity": "reference_only", "default_view": "token"}, True),
             ("fidelity_issues_forced_media", {**hybrid, "fidelity_issues": ["horizontal_overflow"], "default_view": "demo"}, False),
             ("media_only_reference", {}, True),
+            # P1-2 / P2-3 / P3-1 回归场景（经 prefs 入库后的完整端到端契约对齐）
+            (
+                "qa0_missing_verification_no_fidelity",
+                {
+                    "demo_html": SAMPLE_DEMO,
+                    "code": SAMPLE_CODE,
+                    "presentation": "hybrid",
+                    "craft_meta": {"mode": "dual_critic", "scores": {}},
+                },
+                False,
+            ),
+            (
+                "qa1_media_fallback_empty_scores",
+                {
+                    "demo_html": SAMPLE_DEMO,
+                    "code": SAMPLE_CODE,
+                    "presentation": "hybrid",
+                    "craft_meta": {"mode": "dual_critic", "winner": "media_fallback", "scores": {}},
+                },
+                False,
+            ),
+            (
+                "qa1_media_fallback_high_score",
+                {
+                    **hybrid,
+                    "craft_meta": {
+                        "mode": "dual_critic",
+                        "winner": "media_fallback",
+                        "hard_pass": True,
+                        "scores": {"final": 92},
+                    },
+                },
+                False,
+            ),
+            (
+                "p2_3_legacy_68_score_verified",
+                {
+                    **hybrid,
+                    "category": "interaction",
+                    "default_view": "media",
+                    "craft_meta": {"mode": "dual_critic", "winner": "muse", "scores": {"final": 68}},
+                },
+                False,
+            ),
+            (
+                "p3_1_whitespace_demo_with_palette_token",
+                {
+                    "category": "color_surface",
+                    "demo_html": "   ",
+                    "palette": VALID_PALETTE,
+                    "craft_meta": {"mode": "dual_critic", "scores": {}},
+                },
+                True,
+            ),
+            (
+                "compat_scores_hard_pass_and_cm_final",
+                {
+                    **hybrid,
+                    "category": "motion",
+                    "craft_meta": {"mode": "muse_only", "winner": "muse", "final": 75, "scores": {"hard_pass": True}},
+                },
+                True,
+            ),
         ]
 
         c = prefs.connect(":memory:")
@@ -161,6 +224,153 @@ class DesignStageJsTests(unittest.TestCase):
                 self.assertEqual(actual["vault"], case["expected"])
                 self.assertEqual(actual["token_feed"], case["expected_token_stage"])
                 self.assertEqual(actual["token_vault"], case["expected_token_stage"])
+
+    def test_raw_and_legacy_payload_parity_with_default_design_view(self):
+        """校验未预填 fidelity 或历史已落盘 fidelity=verified 且无 fidelity_issues 时，前后端选轨仍 100% 一致。"""
+        media_demo = [{"id": "media", "label": "原站"}, {"id": "demo", "label": "复刻"}]
+        all_palette = [*media_demo, {"id": "token", "label": "色板", "kind": "palette"}]
+        raw_cases = [
+            (
+                "qa0_raw_without_fidelity",
+                {
+                    "kind": "Web",
+                    "category": "component",
+                    "poster": "/api/vault/media-file/2026-12-14/ref.png",
+                    "demo_html": SAMPLE_DEMO,
+                    "craft_meta": {"mode": "dual_critic", "scores": {}},
+                },
+                "verified",
+                media_demo,
+                "media",
+            ),
+            (
+                "qa1_raw_media_fallback_high_score",
+                {
+                    "kind": "Web",
+                    "category": "interaction",
+                    "poster": "/api/vault/media-file/2026-12-14/ref.png",
+                    "demo_html": SAMPLE_DEMO,
+                    "craft_meta": {
+                        "mode": "dual_critic",
+                        "winner": "media_fallback",
+                        "hard_pass": True,
+                        "scores": {"final": 92},
+                    },
+                },
+                "verified",
+                media_demo,
+                "media",
+            ),
+            (
+                "p2_3_legacy_persisted_verified_score_68",
+                {
+                    "kind": "Web",
+                    "category": "interaction",
+                    "poster": "/api/vault/media-file/2026-12-12/ref.png",
+                    "demo_html": SAMPLE_DEMO,
+                    "fidelity": "verified",
+                    "default_view": "media",
+                    "craft_meta": {"mode": "dual_critic", "winner": "muse", "scores": {"final": 68}},
+                },
+                "verified",
+                media_demo,
+                "media",
+            ),
+            (
+                "p2_3_legacy_persisted_verified_score_68_with_hard_pass",
+                {
+                    "kind": "Web",
+                    "category": "interaction",
+                    "poster": "/api/vault/media-file/2026-12-12/ref.png",
+                    "demo_html": SAMPLE_DEMO,
+                    "fidelity": "verified",
+                    "default_view": "media",
+                    "craft_meta": {"mode": "dual_critic", "winner": "muse", "hard_pass": True, "scores": {"final": 68}},
+                },
+                "verified",
+                media_demo,
+                "media",
+            ),
+            (
+                "p3_1_whitespace_demo_color_surface",
+                {
+                    "kind": "Web",
+                    "category": "color_surface",
+                    "poster": "/api/vault/media-file/2026-12-14/ref.png",
+                    "demo_html": "   ",
+                    "palette": VALID_PALETTE,
+                    "fidelity": "verified",
+                    "craft_meta": {"mode": "dual_critic", "scores": {}},
+                },
+                "verified",
+                all_palette,
+                "token",
+            ),
+            (
+                "verified_muse_only_75_not_regressed",
+                {
+                    "kind": "Web",
+                    "category": "interaction",
+                    "poster": "/api/vault/media-file/2026-12-14/ref.png",
+                    "demo_html": SAMPLE_DEMO,
+                    "fidelity": "verified",
+                    "default_view": "media",
+                    "craft_meta": {"mode": "muse_only", "winner": "muse", "hard_pass": True, "scores": {"final": 75}},
+                },
+                "verified",
+                media_demo,
+                "demo",
+            ),
+            (
+                "verified_without_craft_meta_not_regressed",
+                {
+                    "kind": "Web",
+                    "category": "component",
+                    "poster": "/api/vault/media-file/2026-12-14/ref.png",
+                    "demo_html": SAMPLE_DEMO,
+                    "fidelity": "verified",
+                    "default_view": "media",
+                },
+                "verified",
+                media_demo,
+                "demo",
+            ),
+        ]
+
+        batch = []
+        for name, item, backend_fid, tracks, expected in raw_cases:
+            backend_view = dc.default_design_view(item, backend_fid)
+            self.assertEqual(backend_view, expected, name)
+            feed_item = {"kind": item["kind"], "category": item["category"], "payload": dict(item)}
+            vault_item = {**item, "platform": item["kind"]}
+            batch.append({
+                "name": name,
+                "expected": backend_view,
+                "tracks": tracks,
+                "feed_item": feed_item,
+                "vault_item": vault_item,
+            })
+
+        runner = (
+            "const ds = require(process.argv[1]);\n"
+            "const cases = JSON.parse(process.argv[2]);\n"
+            "const out = cases.map(c => ({\n"
+            "  name: c.name,\n"
+            "  feed: ds.pickDefaultTrack(c.feed_item, c.tracks),\n"
+            "  vault: ds.pickDefaultTrack(c.vault_item, c.tracks),\n"
+            "}));\n"
+            "process.stdout.write(JSON.stringify(out));\n"
+        )
+        proc = subprocess.run(
+            [self.node, "-e", runner, str(STAGE_JS), json.dumps(batch, ensure_ascii=False)],
+            capture_output=True,
+            text=True,
+        )
+        self.assertEqual(proc.returncode, 0, proc.stdout + proc.stderr)
+        for case, actual in zip(batch, json.loads(proc.stdout)):
+            with self.subTest(case=case["name"]):
+                self.assertEqual(actual["feed"], case["expected"])
+                self.assertEqual(actual["vault"], case["expected"])
 
 
 if __name__ == "__main__":

@@ -587,6 +587,13 @@ setTimeout(()=>{const r=document.querySelector("[data-replay]");if(r){r.classLis
     return false;
   }
 
+  function hasExplicitKey(obj, key) {
+    return Boolean(
+      obj && typeof obj === "object" && !Array.isArray(obj)
+      && Object.prototype.hasOwnProperty.call(obj, key) && obj[key] !== undefined,
+    );
+  }
+
   function hasHardFidelityDefect(item) {
     if (!item || typeof item !== "object") return false;
     const rawIssues = getField(item, "fidelity_issues");
@@ -597,29 +604,44 @@ setTimeout(()=>{const r=document.querySelector("[data-replay]");if(r){r.classLis
     const scores = cm && cm.scores && typeof cm.scores === "object" && !Array.isArray(cm.scores) ? cm.scores : null;
     for (const box of [item, payload, cm, scores]) {
       if (!box) continue;
-      if (Array.isArray(box.hard_failures) && box.hard_failures.some(x => String(x || "").trim() !== "")) return true;
-      if (Object.prototype.hasOwnProperty.call(box, "hard_pass") && box.hard_pass !== undefined && box.hard_pass !== null && box.hard_pass !== true) {
+      if (Array.isArray(box.hard_failures)
+        ? box.hard_failures.some(x => String(x || "").trim() !== "")
+        : Boolean(box.hard_failures)) {
+        return true;
+      }
+      if (hasExplicitKey(box, "hard_pass") && box.hard_pass !== true) {
         return true;
       }
     }
     return false;
   }
 
-  function craftVerificationState(item, cm) {
-    if (!cm || typeof cm !== "object" || Array.isArray(cm)) return "none";
+  // 与后端 design_collab.demo_verification_issues 保持同一口径：
+  // 未提供 craft_meta 返回 "none"（兼容未接入协作流程的复刻）；提供 craft_meta 时必须同时具备
+  // 非 media_fallback、显式布尔 hard_pass===true 与达标分数（单模型 75–100，双模型 78–100）。
+  function craftVerificationState(item, rawCm) {
+    if (rawCm === null || rawCm === undefined) return "none";
+    const cm = typeof rawCm === "object" && !Array.isArray(rawCm) ? rawCm : null;
+    if (!cm) return "unverified";
     if (String(cm.winner || "").trim().toLowerCase() === "media_fallback") return "fallback";
     const scores = cm.scores && typeof cm.scores === "object" && !Array.isArray(cm.scores) ? cm.scores : {};
-    const rawFinal = scores.final !== undefined ? scores.final : cm.final;
-    if (rawFinal === undefined || rawFinal === null || rawFinal === "" || typeof rawFinal === "boolean") {
-      return "none";
+    const hasScoresFinal = hasExplicitKey(scores, "final");
+    const hasCmFinal = hasExplicitKey(cm, "final");
+    if (!hasScoresFinal && !hasCmFinal) return "unverified";
+    const rawFinal = hasScoresFinal ? scores.final : cm.final;
+    if (typeof rawFinal !== "number" && (typeof rawFinal !== "string" || rawFinal.trim() === "" || /^0[xbo]/i.test(rawFinal.trim()))) {
+      return "invalid";
     }
     const finalScore = Number(rawFinal);
     if (!Number.isFinite(finalScore)) return "invalid";
     const mode = String(cm.mode || "").trim().toLowerCase();
     const threshold = mode === "muse_only" ? 75 : 78;
     if (finalScore < threshold || finalScore > 100) return "below_threshold";
-    const hardPass = cm.hard_pass !== undefined ? cm.hard_pass : (scores.hard_pass !== undefined ? scores.hard_pass : getField(item, "hard_pass"));
-    if (mode === "muse_only" && hardPass !== true) return "unverified";
+    const payload = item && item.payload && typeof item.payload === "object" ? item.payload : null;
+    const hasHardPass = [cm, scores, payload, item].some(
+      box => hasExplicitKey(box, "hard_pass") && box.hard_pass === true,
+    );
+    if (!hasHardPass) return "unverified";
     return "verified";
   }
 
@@ -639,15 +661,14 @@ setTimeout(()=>{const r=document.querySelector("[data-replay]");if(r){r.classLis
     const hasDemoContent = rawDemo === null ? has("demo") : String(rawDemo).trim().length > 0;
     const hasHardDefect = hasHardFidelityDefect(src);
 
-    // 1. App/iOS、未验真草图/纯参考、失败或存在硬缺陷 -> 强制首选 media
+    // 1. App/iOS、未验真草图/纯参考、失败、存在硬缺陷，或带复刻但协作验真未通过/缺失/回落 -> 强制首选 media
     if (
       isApp
       || fid === "sketch"
       || fid === "reference_only"
       || fid === "rejected"
       || hasHardDefect
-      || craftState === "fallback"
-      || (!fid && (craftState === "below_threshold" || craftState === "invalid"))
+      || (hasDemoContent && craftState !== "none" && craftState !== "verified")
     ) {
       return has("media") ? "media" : tracks[0].id;
     }
@@ -663,7 +684,7 @@ setTimeout(()=>{const r=document.querySelector("[data-replay]");if(r){r.classLis
       return "token";
     }
 
-    // 4. 兼容未标注 fidelity 的历史条目：无硬缺陷时尊重原 default_view 或可用 demo
+    // 4. 兼容未标注 fidelity 且未接入协作验真的历史条目：无硬缺陷时尊重原 default_view 或可用 demo
     if (!fid) {
       if (dview === "demo" && has("demo") && hasDemoContent) return "demo";
       if (dview === "media" && has("media")) return "media";
