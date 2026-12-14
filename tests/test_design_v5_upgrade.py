@@ -277,15 +277,25 @@ class DesignV5UpgradeTests(unittest.TestCase):
                     "focus": "交互" if i <= 5 else "界面", "category": cat, "presentation": pres,
                     "elements": [f"el-v5-{i}"], "url": f"https://v5site{i}.test", "ref_media": ref_rel,
                     "why": "真实取样高保真展示。", "tags": [cat],
+                    "params": ["实测圆角 16px", "实测内边距 20px"],
+                    "design_principle": "通过错开的边距强调信息的阅读顺序",
                     "craft_meta": {"mode": "dual_critic", "winner": "grok", "scores": {"final": 86}},
                 }
+                if cat == "color_surface":
+                    meta["palette"] = ["#141416", "#f5f5f7", "#636366"]
+                if cat == "typography":
+                    meta["type_scale"] = [{"size": "24px"}, {"size": "16px"}]
+                if i in (1, 2):
+                    meta["url"] = f"https://21st.dev/r/acme/button-{i}"
+                if i == 3:
+                    meta["url"] = "https://mobbin.com/screens/one"
                 if i <= 5:
                     meta["how"] = "点击或悬停卡片触发弹性反馈"
                     meta["fresh"] = "基于真实 CSS 变量还原层级与缓动"
                 if pres == "hybrid":
                     meta["knobs"] = [{"var": "--dur", "label": "时长", "type": "range", "min": 120, "max": 600, "value": 260, "unit": "ms"}]
                 demo_part = rich_demo if pres == "hybrid" else ""
-                code_part = ".demo {\n  transition: transform 260ms ease;\n}" if pres == "hybrid" else ""
+                code_part = ".demo {\n  padding: 20px;\n  border-radius: 16px;\n  transition: transform 260ms ease;\n}" if pres == "hybrid" else ""
                 (blocks / f"{i:02d}-v5-{i}.html").write_text(f"<!--meta {json.dumps(meta, ensure_ascii=False)}-->\n<!--demo-->{demo_part}<!--/demo-->\n<!--code-->{code_part}<!--/code-->\n", encoding="utf-8")
 
             feed_out = self.tmp / "feed-v5.json"
@@ -301,6 +311,33 @@ class DesignV5UpgradeTests(unittest.TestCase):
             self.assertEqual(exported[0]["payload"]["craft_meta"]["winner"], "grok")
             hist = json.loads(hist_out.read_text(encoding="utf-8"))
             self.assertEqual(len(hist["entries"][0]["categories"]), 10)
+            self.assertIn("mobbin.com/screens/one", hist["entries"][0]["sites"])
+            result = prefs.ingest_feed_items(self.c, exported, strict_design=True)
+            self.assertEqual(result["inserted"], 10, result)
+
+            # 同一份合规输入修改为目录首页、空壳分析及短代码，严格构建应逐项报错且不覆盖已导出历史。
+            saved = {}
+            for idx, url in enumerate(("https://httpster.net", "https://www.footer.design",
+                                      "https://21st.dev/community/components", "https://refero.design"), 1):
+                path = blocks / f"{idx:02d}-v5-{idx}.html"
+                saved[path] = path.read_text()
+                data = saved[path].replace(exported[idx - 1]["url"], url)
+                path.write_text(data.replace('"params":', '"removed_params":')
+                                .replace('"palette":', '"removed_palette":')
+                                .replace("  padding: 20px;\n  border-radius: 16px;\n", ""))
+            for idx, field in ((5, "type_scale"), (6, "design_principle")):
+                path = blocks / f"{idx:02d}-v5-{idx}.html"
+                saved[path] = path.read_text()
+                path.write_text(saved[path].replace(f'"{field}":', '"removed":'))
+            bad = subprocess.run(p.args, capture_output=True, text=True)
+            self.assertEqual(bad.returncode, 2, bad.stderr)
+            self.assertEqual(bad.stdout.count("directory_homepage_rejected"), 4)
+            for reason in ("insufficient_params", "insufficient_palette", "insufficient_type_scale",
+                           "insufficient_code", "missing_design_analysis"):
+                self.assertIn(reason, bad.stdout)
+            self.assertEqual(json.loads(hist_out.read_text()), hist)
+            for path, content in saved.items():
+                path.write_text(content)
 
             # 破坏第 1 条 knobs 为字符串数组应报错
             f1 = blocks / "01-v5-1.html"

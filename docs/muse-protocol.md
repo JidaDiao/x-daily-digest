@@ -91,19 +91,18 @@ Content-Type: application/json
 
 > `news` / `blog` 的 `payload` 所有子字段均可选，前端有则展示、纯文字无图绝不渲染空白占位；`collect.py` 与 `score.py` 会自动透传 GitHub `stars` / `stars_today` / `language`、HN `points` / `comments` / `discuss`、博客 `word_count` / `read_min` 与去重合并后的 `also`。
 
-### 第 3 步：设计灵感 v5（每日固定 10 条，多品类 + 原站实拍优先 + 双模型保真）
+### 第 3 步　每日设计灵感 v5
 
-参考 `src/design/sources.yaml` 与 `python3 src/design/tools/fetch_pool.py --date DATE`：
-- **每日固定 10 条**，`kind` 支持 `Web`、`macOS`、`App`（各平台配额自由），**至少覆盖 5 个不同 `category`**（8 大标准类：`motion` / `interaction` / `card` / `color_surface` / `typography` / `layout` / `navigation` / `component`），单个 `category ≤ 3` 条；
-- 优先先用 `python3 src/design/tools/inspect_site.py URL OUT_DIR` 取样原站截图/短录屏、`dom_excerpt.html` 与 `tokens.json`，并通过 `POST /api/design/media?date=DATE&key=KEY&ext=EXT` 上传至 VPS；
-- `Web` 和 `macOS` 支持 `presentation`: `media`（原站高清实拍/录屏）、`hybrid`（实拍 + 高保真双模型复刻，带 `render_diff.py` 验真）与 `demo`（含结构化 `palette` / `type_scale` 或高保真交互组件），**禁止凭记忆提交无 `<style>` 单行线框、畸形字符串 `knobs` 或单行伪代码 `code`**；
-- 按 [dual-llm-protocol.md](dual-llm-protocol.md) 走 `/api/collab/jobs`（`dual_bakeoff` / `dual_critic` / `dual_review`，Grok 没 token 时自动降级 `muse_only` 并锁死有实拍条目的 `default_view="media"`）；
-- `POST /api/feed/ingest` 推荐携带 `"strict_design": true` 启用草图拒收门禁；同时关注 `preference-brief` 中的 `design_quality_issues`（`poor_repro` 待返工清单）、`design_category_recent` 与 `collab_scorecard`。
-- 若同步产出静态页：运行 `python3 src/design/build.py DATE --export-feed /tmp/design-feed.json --check`，然后将 `/tmp/design-feed.json` POST 到 `/api/feed/ingest`。
+1. 在有偏好库的环境用 `python3 src/design/tools/fetch_pool.py --date DATE --prefs-db "$PREFS_DB"` 读取只读快照，跨机器仅传建议与配额。核对 [选题规范](design-inspiration.md) 的 `source_quotas`、`suggested_slots` 和 `warnings`。每日 10 条，平台比例自由，至少 5 类，单类 ≤ 3 条。预留 3 个探索位，至少 6 条 `hybrid` 或 `demo`。
+2. 目录站必须进入具体组件或作品子页。用 `python3 src/design/tools/inspect_site.py URL OUT_DIR --selector CSS` 取样。确认 `tokens.json.capture_scope=component` 后用 `crop.png`，只有整屏时传 `--ref-scope viewport`。截图或视频通过 `POST /api/design/media?date=DATE&key=KEY&ext=EXT` 上传。App 只用 Mobbin 具体 screen 或 flow 原素材。
+3. 依照[协同协议](dual-llm-protocol.md) 创建 P0 任务，必跑 `grok-blueprint`，提交 `spec` 后生成。用 `render_diff.py` 验真，视觉评审后复验修订稿。调度端对蓝图、批审、视觉评审分别设置 180s，生成设置 210s。Grok 不可用时上报降级，由 Muse 补做同一蓝图及硬检，保留补审标记。
+4. 填实 `params`（至少两项）、`design_principle`、`adapt_notes`、交互的 `how` 和 `fresh`。配色至少 3 个不同的 `palette` 色值，排版至少 2 阶 `type_scale`。有 `demo_html` 就附 ≥ 4 行、≥ 40 字符的有效 `code`。将裁判返回的 `craft_meta`、`fidelity` 和 `default_view` 原样传入。单模型硬检通过且最终分 ≥ 75 或双模型达标 ≥ 78 时优先展示复刻。
+5. 运行 `python3 src/design/build.py DATE --export-feed /tmp/design-feed.json --check`，给导出对象增加顶层 `"strict_design": true` 后提交到 `POST /api/feed/ingest`。核对 `filtered`、`reasons` 和 `warnings`。遇到 `directory_homepage_rejected` 必须更换 URL 并重新取样。查看 `design_quality_issues` 中的 `poor_repro` 返工项，不对原站扣分。
 
-### 第 3.5 步：Design Vault 按需语义补标与原子拆解（解耦调用方）
+### 第 3.5 步　执行 P2 补标与原子拆解
 
-对尚未补标或未拆解的高信号条目（`status IN ('favorite','avoid')`），Muse（或百炼 / 自托管脚本）可周期性拉取队列并写回：
+Muse 使用 `enrich-review.md` 每批复核 5–10 条，覆盖本期实拍、缺字段内容及高信号存量。使用实际 `element_id`，补齐设计原理、迁移建议和不适用场景。Grok 批审超时为 180s，降级标 `source="muse"`，恢复后复核为 `source="dual"`。
+
 - 拉取待处理队列：`GET https://daily.jidadiao.fun/api/design/elements/unenriched?limit=20`（需 `DAILY_API_TOKEN`）
 - 批量写回语义字段、`retrieval_queries` 与 `1–4` 个 `atoms[]`（每项含 `title`、`atom_role` ∈ `structure|affordance|state_cue|motion|surface|choreography`、`design_principle`、`pairs_with` 及可选 `css`/`js`）：
   `POST https://daily.jidadiao.fun/api/design/elements/enrich`（入库后服务端异步补算三视角向量）。

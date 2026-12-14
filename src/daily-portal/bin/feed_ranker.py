@@ -14,7 +14,7 @@ import json
 import math
 import os
 import sys
-from collections import deque
+from collections import Counter, deque
 
 try:
     import design_synonyms
@@ -160,7 +160,16 @@ def _score_row(r, c, fb, now_utc: datetime.datetime) -> tuple[float, dict, bool]
     return final, kf, is_explore
 
 
-def _interleave_and_diversify(candidates: list[dict], channel: str, limit: int) -> list[dict]:
+def _design_sources(item: dict) -> set[str]:
+    if item.get("channel") != "design":
+        return set()
+    host, _ = prefs.design_url_parts(item.get("url"))
+    source = (item.get("source") or "").strip().lower()
+    author = (item.get("author") or "").strip().lower()
+    return {key for key in (host, author, source if source != "design" else "") if key}
+
+
+def _interleave_and_diversify(candidates: list[dict], channel: str, limit: int, previous=()) -> list[dict]:
     """滑动窗口多样性打散 + all 频道节奏编排（每 2~3 条资讯穿插 1 条设计，穿插精选博客）。"""
     if not candidates or limit <= 0:
         return []
@@ -170,6 +179,12 @@ def _interleave_and_diversify(candidates: list[dict], channel: str, limit: int) 
     recent_authors: deque[str] = deque(maxlen=3)
     recent_clusters: deque[str] = deque(maxlen=4)
     recent_categories: deque[str] = deque(maxlen=2)
+    design_counts = Counter(key for it in previous for key in _design_sources(it))
+    last_sources = _design_sources(previous[-1]) if previous else set()
+
+    def within_source_cap(it):
+        keys = _design_sources(it)
+        return not (keys & last_sources) and all(design_counts[key] < 2 for key in keys)
 
     def can_take(it: dict, check_cat: bool = True) -> bool:
         a = (it.get("author") or "").strip().lower()
@@ -181,9 +196,12 @@ def _interleave_and_diversify(candidates: list[dict], channel: str, limit: int) 
             return False
         if check_cat and it.get("channel") == "design" and cat and cat in recent_categories:
             return False
-        return True
+        return within_source_cap(it)
 
     def accept(it: dict):
+        nonlocal last_sources
+        last_sources = _design_sources(it)
+        design_counts.update(last_sources)
         picked.append(it)
         pool.remove(it)
         a = (it.get("author") or "").strip().lower()
@@ -252,9 +270,12 @@ def _interleave_and_diversify(candidates: list[dict], channel: str, limit: int) 
                     accept(it)
                     chosen = it
                     break
-        # 放宽冷却约束兜底
+        # 放宽品类/事件冷却时仍保持设计站点上限。剩余卡片留给下一批。
         if not chosen and pool:
-            accept(pool[0])
+            fallback = next((it for it in pool if within_source_cap(it)), None)
+            if fallback is None:
+                break
+            accept(fallback)
 
     for it in picked:
         it.pop("_explore_cand", None)
@@ -358,7 +379,7 @@ def rank_feed(
     picked = _interleave_and_diversify(unseen_cands, ch, limit)
     if len(picked) < limit and include_seen and seen_cands:
         need = limit - len(picked)
-        picked.extend(_interleave_and_diversify(seen_cands, ch, need))
+        picked.extend(_interleave_and_diversify(seen_cands, ch, need, previous=picked))
 
     picked_unseen_ids = {x["item_id"] for x in picked if not x.get("seen_replay")}
     picked_seen_ids = {x["item_id"] for x in picked if x.get("seen_replay")}

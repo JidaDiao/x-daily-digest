@@ -1,39 +1,35 @@
 > **硬规则 v5（2026-12-12 起生效；`< 2026-12-12` 沿用旧规则）**
 > 1. 每期固定 **10 条**，`Web` / `macOS` / `App` 配额自由，**至少覆盖 5 个不同 `category`**（8 大类：`motion` / `interaction` / `card` / `color_surface` / `typography` / `layout` / `navigation` / `component`），单 `category ≤ 3` 条（见 `sources.yaml` & `tools/fetch_pool.py`）。
 > 2. 每条写 `focus`：`交互` / `界面` / `兼具`（兼具 ≤ 2 条），**交互 ≥ 4、界面 ≥ 3**。
-> 3. **原站实拍优先**：`Web`/`macOS` 支持 `presentation` = `media`（高清实拍/短录屏）、`hybrid`（实拍对照 + 双模型高保真复刻）、`demo`（高保真交互或 `palette`/`type_scale`）；制作前须跑 `tools/inspect_site.py` 取样，出稿后须跑 `tools/render_diff.py` 验真并遵循 `docs/dual-llm-protocol.md` 与 `src/design/prompts/`。
-> 4. 含 `demo` 的条目必须带独立 `<style>`（`len ≥ 320`）、有效对象数组 `knobs`（且在 CSS 中用 `var(--...)` 引用）与真实可运行 `<!--code-->`。
-> 5. 运行 `python3 build.py <date> --export-feed /tmp/design-feed.json --check` 导出后，POST 至 `/api/feed/ingest`（建议带 `"strict_design": true`）。
+> 3. 每天至少 6 条 `hybrid`（原图对照与复刻）或 `demo`（复刻、色板或字阶）。App 保留原图原视频。Web/macOS 的复杂 WebGL、3D 或重视频可用 `media`。
+> 4. 有 `demo_html` 就附独立 `<style>`、实际联动的 `knobs` 和可运行的 `<!--code-->`。HTML ≥ 320 字符，关键代码至少 4 行不同的有效代码且合计 ≥ 40 字符。
+> 5. 构建、验真并严格入库后执行 P2 补标。参见[选题规范](../../docs/design-inspiration.md)和[双模型协议](../../docs/dual-llm-protocol.md)。
 
-## 阶段化流程（可断点续跑）
-状态文件：`stage/<date>/state.json`，用 `python3 tools/stage.py <date> next|done <阶段> [备注]|show`。
-**每次开跑第一件事：`python3 tools/stage.py <date> next`**，从返回的阶段继续，已完成的阶段不重做（产物都在磁盘上）。
+## 每日流程
 
-| # | 阶段 | 做什么 | 落盘 | 预估 |
-|---|---|---|---|---|
-| 1 | pick 选题 | 读 preferences/recommended/web-pool（吃反馈）；Mobbin 找 4 App + 4 Web；写 focus；≥1 卡片界面条。**不强制**写 `_layout.json`（可选换壳见 layouts.md） | `stage/<date>/pick.json` | 8–12 分钟 |
-| 2 | assets 素材 | 下载 Mobbin 视频→ffmpeg 压缩→.mp4.b64 + 封面 webp；Web 站 curl 源码 + `tools/shot.py` 截图 + thumbs | `assets/<date>/`、`src/<key>/`、`thumbs/` | 6–10 分钟（每个视频 ~1 分钟，截图 ≤45s/张） |
-| 3 | webdemo | 写 4 个 Web block + 4 个 App block（一条写完就落盘，done 时备注已完成的 key） | `blocks/NN-<key>.html` | 15–25 分钟 |
-| 4 | build | `python3 build.py <date>`（exit 2 就按提示补） | `<date>.html` | 1 分钟 |
-| 5 | check | `timeout -k 5 120 python3 tools/check.py <date>.html` + 逐张看 /tmp/design-check-390/360.png | 截图 | 2–4 分钟 |
-| 6 | publish | 推 gh-pages（html + design-feedback.js 不变就不推 + 新的 .b64 素材），curl+cmp 验证；hub_entry.sh | — | 5–8 分钟 |
-| 7 | deliver | 写 recommended.md / web-pool.md 日期；交付每日推送 | — | 2 分钟 |
-合计约 40–60 分钟。07:17 开跑时，**07:30 检查点**：若 stage 还停在 1–2，先给每日推送发「预计 xx:xx 出页」；整体在 08:30 前没发出去就按第 7 条上报。
-- 某阶段里中断：webdemo 阶段按「已存在的 blocks 文件」续写缺的；assets 阶段按 `assets/<date>/` 里已有文件跳过。
-- 一个外部步骤（某个站截图/某个视频下载）失败 1 次就换下一个候选，不要卡在同一站反复重试。
+以下命令在 `src/design/` 运行。先用 `python3 tools/stage.py DATE next` 查看阶段，完成后用 `python3 tools/stage.py DATE done 阶段 备注` 记录进度。
 
-## 稳定截图（替代 google-chrome --screenshot）
-**不要再用 `google-chrome --headless --screenshot`**：它的 `--timeout` 不会结束进程，遇到长连接/指纹脚本会一直挂住（10-29 就是 mymind/readwise/sunsama/framer 四个并行截图挂了 7 小时以上）。统一用：
+| 阶段 | 操作与检查 |
+| --- | --- |
+| pick | `python3 tools/fetch_pool.py --date DATE --prefs-db "$PREFS_DB"`。按 `source_quotas` 核对近 7 天余量和日上限。保留近 21 天未出场的 3 个探索位，每组 ≤ 3 条。 |
+| assets | `directory` 必须进入具体组件或作品子页。记录子页 URL，按下文截取局部证据。入口、筛选列表或登录页只能用来找作品。取样失败换备选并复核配额。 |
+| webdemo | P0 必跑 `prompts/grok-blueprint.md`，提交 `spec` 再编码。按 `craft-demo.md` 制作，验真后按 `visual-critic.md` 评审，修订稿必须复验。 |
+| build | 按下文补齐每条的分析字段，运行 `python3 build.py DATE --export-feed /tmp/design-feed.json --check`。 |
+| check | 检查 390 和 360 像素视口、回放、参数联动和所有替代轨道。核对验真分数与硬缺陷。 |
+| publish | 在导出的 JSON 顶层填 `"strict_design": true`，提交 `POST /api/feed/ingest`。检查 `filtered`、`reasons` 和 `warnings`，拒收项修复后用同一 ID 重试。 |
+| deliver | 执行 P2 补标。用 `prompts/enrich-review.md` 每批复核 5–10 条，按实际 `element_id` 向 `POST /api/design/elements/enrich` 提交迁移建议、检索问句和 1–4 个 `atoms`。记录待返工与降级补审项，后台静默完成。 |
+
+Grok 蓝图、批审和视觉评审每次等待 **180s**，生成 **210s**。熔断或超时要上报，Muse 仍须按蓝图模板完成取样分析与验真，记录 `needs_grok_backfill`。有对照图时也允许已验真的单模型复刻（`hard_pass=true` 且最终分 ≥ 75）默认展示 `demo`。双模型验真线为 78。
+
+## 局部取样和对比
+
 ```bash
-timeout -k 5 45 python3 tools/shot.py https://example.com src/<k>/shotm.png --w 390 --h 844   # 手机
-timeout -k 5 45 python3 tools/shot.py https://example.com src/<k>/shot.png --w 1440 --h 900   # 桌面
+python3 tools/inspect_site.py "$DETAIL_URL" "src/$KEY" --selector "$CSS" --record-sec 4
+python3 tools/render_diff.py --demo-html "src/$KEY/cand.html" --out-dir "src/$KEY/diff" \
+  --ref "src/$KEY/crop.png" --tokens "src/$KEY/tokens.json" --knobs "src/$KEY/knobs.json"
 ```
-`tools/shot.py`：playwright + `/usr/bin/google-chrome`，只等 domcontentloaded（20s 上限）再等 2.5s 截图，外层 `timeout` 保证最多 45s 必退出。2026-10-31 实测 mymind/sunsama/framer/readwise 各 4–5 秒完成。
-开跑前清理残留：`pkill -f "headless=new.*--screenshot" || true`。
 
-# 每日设计灵感页：Live Demo 流程
-
-产出是单文件 `design/<date>.html`，手机优先。每个设计块是一个**用代码复刻、可直接交互的 demo**，不是链接加截图。
+仅当本次 `tokens.json` 写明 `capture_scope="component"` 和有效的 `files.crop` 时使用 `crop.png`。选择器缺失或定位失败时会告警并标记 `viewport`。优先重采，确实只能用整屏时改为 `--ref "src/$KEY/shot.png" --ref-scope viewport`。比较单个组件时用 `.demo` 作为真实外框，按取样宽度呈现。检查 `metrics.json` 的 `hard_pass` 和 `hard_failures`。附图不能覆盖硬缺陷。
 
 ## 目录
 ```
@@ -50,19 +46,20 @@ design/
 
 ## block 文件格式
 ```html
-<!--meta {"key":"dub","name":"Dub","kind":"Web|App","focus":"交互|界面|兼具","how":"交互类必填：怎么操作","fresh":"交互类必填：为什么新鲜","elements":["dub-logo-blur"],"url":"原站或 mobbin_url","ref":"链接文字",
-"thumb":"thumbs/dub.webp","subtitle":"一行元素清单","tags":[...],
-"why":"为什么好（2–3 句，说清楚要看哪里、怎么玩）","params":["关键参数，注明哪些来自源码、哪些是估计"],"note":"可选"}-->
-<!--demo--> HTML + <style> + <script>。所有选择器限定在 .d-<key> 下 <!--/demo-->
-<!--code--> 给读者看的关键代码（纯文本，放进 textarea） <!--/code-->
+<!--meta {"key":"dub","name":"Dub · 确认按钮","kind":"Web","category":"interaction","presentation":"hybrid","focus":"交互","how":"按住按钮观察边缘的内缩反馈","fresh":"边框先于文字回弹以突出确认状态","elements":["dub-press"],"url":"https://dub.co","thumb":"thumbs/dub.webp","tags":["press"],"why":"比较边缘和文字恢复的时间差。","params":["圆角 12px（实测）","过渡 220ms（实测）"],"design_principle":"短暂内缩使确认状态在手指遮挡下仍可见","adapt_notes":"根据按钮尺寸缩小或放大位移"}-->
+<!--demo--> 完整组件 HTML 与独立 style，可按需附 script <!--/demo-->
+<!--code--> 完整的多行复用片段 <!--/code-->
 ```
+- 每条都写至少两项实质 `params`，注明实测或估算，填实 `design_principle` 和 `adapt_notes`。交互类同时写 `how` 和 `fresh`，分析字段各至少 8 个文字或数字。
+- `color_surface` 必填 `palette` ≥ 3 色，如 `["#141416","#f5f5f7",{"hex":"#4270cc","role":"accent"}]`。`typography` 必填 `type_scale` ≥ 2 阶，如 `[{"size":"24px","weight":600},{"size":"16px","weight":400}]`。只填本条真实取样的数值。
 - 需要「重播」时，给 demo 根元素加 `data-replay`，动画写在 `.play` 下，并放一个 `<button class="replay">`。外壳会在 demo 进入视口时自动加 `.play`，点按钮会重新触发；JS 动画监听 `replay` 事件。
 - build 会自动给每块加上 `data-site` / `data-url` 和空的 `.df-stars` / `.df-fav`，不要手写。
 
-## Web 站（每站挑 1–3 个元素）
-1. 抓取：`curl -sL -A "Mozilla/5.0" URL -o src/<k>/index.html`，再把 HTML 里引用的 CSS 拼成 `all.css`。CSS 拿不到时用 headless Chrome 的 `--dump-dom`。
-2. 截图：只用 `timeout -k 5 45 python3 tools/shot.py URL OUT.png [--w 1440 --h 900]`（见上「稳定截图」）。一个站失败 1 次就跳过，用源码分析代替截图。
-3. 找值得学的地方：
+## Web 和 macOS 每条聚焦一个元素
+
+1. 读取子页证据包中的 `tokens.json` 和 `dom_excerpt.html`，按实际取样范围拆解。若站点属于目录，构建和入库都会检查最终 URL。
+2. 对照 `crop.png` 标识形态、状态与可复制的参数，缺失项标为估算。
+3. 找值得学的地方
    - 搜 `@keyframes`、`cubic-bezier`、`animation:`、`animation-timeline`、`clip-path`、`mask-image`、`backdrop-filter`、`box-shadow`、主色，以及 `.is-selected` 这类状态类。
    - CSS 文件很大且只有一行时，用 python 的 `re` 搜，比 grep 快。
 4. 复刻：色值、时长、缓动尽量照抄源码，并在 params 里注明出处；自己加的效果（比如数字滚动）要明确写成「demo 增强」。
@@ -71,9 +68,9 @@ design/
 ## App（Mobbin）
 1. 用 `user-Mobbin` 连接器的 `search_screens` 或 `search_flows`（platform=ios），每次查询只描述一个界面。例：`"bottom sheet modal with grabber and action buttons"`、`"onboarding screen with page indicator dots and continue button"`、`"segmented control tab switcher"`。task_intent 和 output_destination=code 在同一任务里要保持一致。
 2. 一定要看返回的图片再选（只看元数据不算数），挑和用户口味相符的：灰阶、圆角、克制。记下 `mobbin_url` 和 `app_name`。
-3. 复刻成手机尺寸 demo：外框用 `.ph`（宽 min(100%,340px)、高 600px、40px 圆角），复刻关键组件和交互流程，比如弹层开关和拖拽、分段切换、多选计数、引导页翻页。文案只用截图里真实可见的，或者明确标注为占位；人名和邮箱一律用占位。
+3. 使用具体详情页的原图或原视频，首屏为 `media`，不伪造交互。外置视频使用 `.mp4`，附封面。
 4. 预览图可以缩到约 180px 宽做对照图；需要高清图时从 `image_url` 下载（30 天后过期）。链接用 `mobbin_url`。
-5. meta 里写 `"kind":"App"`，params 里注明「尺寸和色值按截图估计」。
+5. meta 里写 `"kind":"App"`，`params` 至少列出两项尺寸或色值并注明按截图估计。
 
 ## 手机优先检查清单
 - 390px 宽下 `document.documentElement.scrollWidth == 390`，没有元素超出视口（跑马灯、轨道类容器除外）。
@@ -91,7 +88,7 @@ pg = await b.new_page(viewport={'width':390,'height':844}, has_touch=True)
 ```
 - 先滚到底触发所有进视口动画，再截 `full_page` 长图，桌面 1440 宽再截一张。
 - 截动画帧：点重播后，用 `el.getAnimations().forEach(a=>{a.pause();a.currentTime=T})` 定格在 150、400、700ms 各截一张，比 sleep 准。headless 的 `--screenshot` 会停在动画中途，不要用它判断动画。
-- 交互检查：用 tap 走一遍每个 App demo 的流程，同时收集 `pageerror`。
+- 交互检查：用 tap 走一遍每个可交互复刻的流程，同时收集 `pageerror`。
 - 坑：`background-clip:text` 要直接放在被 clip-path 动画的元素上，放在父元素上擦除不会生效。
 
 ## 发布
@@ -115,7 +112,7 @@ pg = await b.new_page(viewport={'width':390,'height':844}, has_touch=True)
 - **可调参**：在 meta 写 `knobs` 数组，例如：
   `"knobs":[{"var":"--dur","label":"时长 ms","type":"range","min":200,"max":900,"step":50,"value":420,"unit":"ms"},{"var":"--accent","label":"强调色","type":"color","value":"#0b7ed0"}]`
   外壳会把值写到 `.demo` 的 CSS 变量并派发 `knob` 事件；demo 内用 `var(--dur)` 等读取。
-- **可复制给 AI**：每个 Web block 必须有 `<!--code-->...</code-->` 最小可运行片段。外壳提供「复制代码」「复制给 AI」按钮（后者会加一句提示前缀）。
+- **可复制给 AI**：含复刻的 Web/macOS block 必须有 `<!--code-->...<!--/code-->` 最小可运行片段。外壳提供「复制代码」「复制给 AI」按钮（后者会加一句提示前缀）。
 - **手机默认折叠（用户 2026-11-02）**：怎么操作/为什么新鲜、关键参数、可调参数、关键代码一律 `<details>` **不要**加 `open`；卡片主信息顺序：标题 → demo → 简介/tags → 缩略图+链接 → 打分收藏，折叠块放后面。
 
 App 仍用 Mobbin 原图/原视频，不复刻，不要求 knobs/code。
@@ -128,4 +125,4 @@ App 仍用 Mobbin 原图/原视频，不复刻，不要求 knobs/code。
 
 
 ## ★ 每期必带好看的卡片（用户 2026-11-02）
-不要只推动画/交互。每期 8 条里至少 1 条以**卡片、图标、标签的样式和长相**为主（界面类）：圆角、描边、阴影层级、材质、印章/贴纸/盒卡等。Lthero 专场优先推视觉向（steam-case、repo-tab、polaroid、stamp、tape、sticker）；普通池和 App 也要刻意挑好看的卡面。交付消息里点名「本期卡片条：…」。
+不要只推动画/交互。每期 10 条里至少 1 条以**卡片、图标、标签的样式和长相**为主（界面类）：圆角、描边、阴影层级、材质、印章/贴纸/盒卡等。Lthero 专场优先推视觉向（steam-case、repo-tab、polaroid、stamp、tape、sticker）；普通池和 App 也要刻意挑好看的卡面。在选题记录中注明本期卡片条。

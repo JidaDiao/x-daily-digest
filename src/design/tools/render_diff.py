@@ -24,7 +24,7 @@ if str(_SRC_ROOT) not in sys.path:
 from dd_common.paths import find_chrome_executable  # noqa: E402
 
 DYNAMIC_CATS = {"motion", "interaction", "component"}
-COMPARE_JS = r"""async ({ refUri, renderUri, frameUris }) => {
+COMPARE_JS = r"""async ({ refUri, renderUri, frameUris, tokenColors }) => {
   const loadImg = (src) => new Promise((res, rej) => {
     const img = new Image();
     img.onload = () => res(img);
@@ -70,6 +70,25 @@ COMPARE_JS = r"""async ({ refUri, renderUri, frameUris }) => {
   const rGrid = toGrid(renderImg);
   const rStat = statsOf(rGrid);
   const out = { render_luma: Math.round(rStat.meanLuma * 10) / 10, render_edge_ratio: Math.round(rStat.edgeRatio * 10000) / 10000 };
+  if (tokenColors.length) {
+    // 只统计实际渲染的像素，排除 toGrid 为保持比例而填充的白边。
+    const cv = document.createElement('canvas');
+    cv.width = 240; cv.height = 240;
+    const ctx = cv.getContext('2d');
+    ctx.drawImage(renderImg, 0, 0, cv.width, cv.height);
+    const pixels = ctx.getImageData(0, 0, cv.width, cv.height).data;
+    const hits = tokenColors.filter(hex => {
+      const rgb = [1, 3, 5].map(i => parseInt(hex.slice(i, i + 2), 16));
+      let count = 0;
+      for (let i = 0; i < pixels.length; i += 4) {
+        if (Math.abs(pixels[i] - rgb[0]) <= 12 && Math.abs(pixels[i + 1] - rgb[1]) <= 12 &&
+            Math.abs(pixels[i + 2] - rgb[2]) <= 12 && ++count >= 6) return true;
+      }
+      return false;
+    });
+    out.token_color_score = Math.round(100 * hits.length / tokenColors.length);
+    out.token_hits = hits;
+  }
 
   if (frameUris && frameUris.length >= 2) {
     const f0 = toGrid(await loadImg(frameUris[0]), 96, 72);
@@ -227,23 +246,27 @@ def compute_objective_score(
     is_dynamic: bool,
     knob_total: int,
     knob_active: int,
+    ref_scope: str = "component",
 ) -> float:
+    viewport = has_ref and ref_scope == "viewport"
     if has_ref:
-        base = (
-            0.28 * float(cmp_stats.get("tone_score", 50))
-            + 0.30 * float(cmp_stats.get("palette_overlap", 50))
-            + 0.24 * float(cmp_stats.get("structure_score", 50))
-            + 0.18 * float(cmp_stats.get("edge_balance", 50))
-        )
+        weights = (0.42, 0.44, 0.08, 0.06) if viewport else (0.28, 0.30, 0.24, 0.18)
+        keys = ("tone_score", "palette_overlap", "structure_score", "edge_balance")
+        base = sum(w * float(cmp_stats.get(k, 50)) for k, w in zip(keys, weights))
+        if "token_color_score" in cmp_stats:
+            weight = 0.20 if viewport else 0.05
+            base = (1 - weight) * base + weight * float(cmp_stats["token_color_score"])
     else:
         edge = float(cmp_stats.get("render_edge_ratio", 0.0))
         base = 55.0 + min(30.0, edge * 420.0)
     if is_dynamic:
         mc = float(cmp_stats.get("motion_change_ratio", 0.0))
-        base = 0.78 * base + 0.22 * (100.0 if mc >= 0.015 else (65.0 if mc > 0.002 else 20.0))
+        weight = 0.27 if viewport else 0.22
+        base = (1 - weight) * base + weight * (100.0 if mc >= 0.015 else (65.0 if mc > 0.002 else 20.0))
     if knob_total > 0:
         ratio = knob_active / knob_total
-        base = 0.88 * base + 0.12 * (ratio * 100.0)
+        weight = 0.16 if viewport else 0.12
+        base = (1 - weight) * base + weight * (ratio * 100.0)
     if not hard_pass:
         base = min(45.0, base * 0.5)
     return round(max(0.0, min(100.0, base)), 1)
@@ -264,10 +287,17 @@ async def evaluate(args) -> dict:
     out_dir = Path(args.out_dir).resolve()
     out_dir.mkdir(parents=True, exist_ok=True)
     knobs = json.loads(Path(args.knobs).read_text(encoding="utf-8")) if args.knobs else []
-    stage_bg = args.stage_bg
-    if not stage_bg and args.tokens:
-        tok = json.loads(Path(args.tokens).read_text(encoding="utf-8"))
-        stage_bg = tok.get("stage_bg")
+    tok = json.loads(Path(args.tokens).read_text(encoding="utf-8")) if args.tokens else {}
+    stage_bg = args.stage_bg or tok.get("stage_bg")
+    scope = getattr(args, "ref_scope", None)
+    if not scope:
+        # 同一包同时含 shot.png 和 crop.png，按实际传入的文件区分。
+        scope = "viewport" if ref_path and ref_path.name == "shot.png" else tok.get("capture_scope", "component")
+    token_colors = []
+    for entry in (tok.get("top_colors") or [])[:12]:
+        color = entry.get("hex") if isinstance(entry, dict) else entry
+        if isinstance(color, str) and re.fullmatch(r"#[0-9a-fA-F]{6}", color):
+            token_colors.append(color.lower())
 
     hard_failures: list[str] = []
     if not re.search(r"<style\b", demo_html, re.I):
@@ -320,6 +350,16 @@ async def evaluate(args) -> dict:
 
             render_path = out_dir / "render.png"
             await pg.screenshot(path=str(render_path), timeout=15000)
+            # 局部参考也要对齐候选的取样范围。仍保存整屏 render.png 供溢出与裁切复核。
+            comparison_path = render_path
+            if ref_path and scope == "component":
+                component = pg.locator(".demo").first
+                if await component.is_visible():
+                    box = await component.bounding_box()
+                    if (box and box["width"] > 1 and box["height"] > 1 and box["x"] >= 0 and box["y"] >= 0
+                            and box["x"] + box["width"] <= args.w and box["y"] + box["height"] <= args.h):
+                        comparison_path = out_dir / "component.png"
+                        await pg.screenshot(path=str(comparison_path), clip=box, timeout=15000)
 
             frame_paths: list[Path] = []
             if is_dynamic:
@@ -390,8 +430,9 @@ async def evaluate(args) -> dict:
                 COMPARE_JS,
                 {
                     "refUri": _data_uri(ref_path) if ref_path else None,
-                    "renderUri": _data_uri(render_path),
+                    "renderUri": _data_uri(comparison_path),
                     "frameUris": [_data_uri(fp) for fp in frame_paths],
+                    "tokenColors": token_colors,
                 },
             )
             sbs_b64 = cmp_stats.pop("side_by_side_b64", None)
@@ -406,8 +447,10 @@ async def evaluate(args) -> dict:
         hard_failures.append("blank_or_flat_render")
     hard_pass = len(hard_failures) == 0
     scored_knob_total = knob_non_timing if (knob_non_timing > 0) else (0 if knob_timing_bound > 0 else knob_total)
-    obj_score = compute_objective_score(hard_pass, cmp_stats, bool(ref_path), is_dynamic, scored_knob_total, min(knob_active, scored_knob_total))
+    obj_score = compute_objective_score(hard_pass, cmp_stats, bool(ref_path), is_dynamic,
+                                        scored_knob_total, min(knob_active, scored_knob_total), scope)
     report = {
+        "ref_scope": scope,
         "hard_pass": hard_pass,
         "hard_failures": hard_failures,
         "objective_score": obj_score,
@@ -421,6 +464,7 @@ async def evaluate(args) -> dict:
         "breakdown": cmp_stats,
         "files": {
             "render": str(render_path),
+            "comparison": str(comparison_path),
             "side_by_side": str(sbs_path) if sbs_path else None,
             "frames": [str(fp) for fp in frame_paths],
         },
@@ -436,6 +480,7 @@ def main() -> int:
     ap.add_argument("--demo-html", required=True)
     ap.add_argument("--out-dir", required=True)
     ap.add_argument("--ref", default=None, help="原站裁剪对照图路径")
+    ap.add_argument("--ref-scope", choices=("component", "viewport"), help="覆盖 tokens.json 的 capture_scope")
     ap.add_argument("--tokens", default=None, help="inspect_site.py 产出的 tokens.json")
     ap.add_argument("--knobs", default=None, help="knobs JSON 文件路径")
     ap.add_argument("--kind", default="Web")

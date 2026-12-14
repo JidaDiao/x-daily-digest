@@ -2,6 +2,8 @@
 
 用于 `POST /api/design/elements/enrich`（以及 `presentation="media"` 原站实拍条目的双审拆解）。每次打包 5–10 条以节省 Token。
 
+P2 批审超时 180s。每次用已入库的 `element_id`，核对目录来源的具体作品子页，优先对照 `--selector` 截取的 `crop.png`。有复刻时核对 `grok-blueprint` 和验真结果。缺实质 `params`（≥ 2 项）、配色类 `palette`（≥ 3 色）或排版类 `type_scale`（≥ 2 阶）时退回原条目补齐并重新验收。补标接口只写语义与原子件，不绕过严格入库。降级时由 Muse 以 `source="muse"` 写入，恢复后复核升级为 `dual`。
+
 ## 审核清单
 1. `category` 严格归入 8 大类之一：`motion | interaction | card | color_surface | typography | layout | navigation | component`。
 2. `design_principle` 必须提炼**可迁移的设计原理**（解决什么认知/操作/层次问题、为什么有效），禁止复述 CSS 类名或空泛赞美（如“很高级、非常丝滑”）。

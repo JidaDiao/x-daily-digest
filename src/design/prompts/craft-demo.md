@@ -1,6 +1,6 @@
 # 高保真组件重构提示词（Step 2 · Craft Demo）
 
-你将收到原站截图 `crop.png`、`tokens.json` 以及（双模型模式下的）`DesignSpec` 蓝图 JSON。
+生成超时 210s。先确认已完成 `grok-blueprint`（降级时也须由 Muse 按模板补齐），读取 `DesignSpec` 与 `tokens.json`。目录来源必须是具体子页，优先使用 `--selector` 截得的 `crop.png`。仅有整屏时明确目标组件。用 `.demo` 表示实际组件边框，避免把页面空白带入组件对比。
 
 ## 硬性实现标准
 1. **独立 `<style>` 块**：所有样式写在 `<style>...</style>` 中，作用域收敛在根容器 `.demo` 下；禁止整段单行内联 `style="..."` 草图。
@@ -11,9 +11,11 @@
 6. **有效 Knobs 与可运行 Code**：
    - `knobs` 必须是对象数组，每项含合法 `var`（`--name`）、`label`、`type`、`min`/`max`/`step`/`value`/`unit`；
    - **每个 `var` 必须在 CSS 中真实以 `var(--name, default)` 引用并改变视觉效果**；
-   - `code` 必须是干净、可直接迁移复用的多行 CSS/HTML/JS 核心代码（严禁单行伪代码摘要）。
+   - `code` 必须是干净、可直接迁移复用的多行 CSS/HTML/JS 核心代码，至少 4 个不同的有效行、总计 ≥ 40 字符。注释、空行和单独闭括号不计入行数。
 7. 不使用 HTML 命名实体（如 `&amp;` `&lt;` `&gt;` `&quot;` `&nbsp;`），避免与静态归档构建检查冲突。
 8. 若当前额度耗尽，直接返回 `{"ok":false,"status":"quota_exhausted","error_code":"quota_exhausted","retry_after":null,"message":"..."}`。
+
+9. 填实 `params` ≥ 2 项、`design_principle`、`adapt_notes`，说明原理和迁移约束。按品类附 `palette`（配色 ≥ 3 个不同 HEX 色值）或 `type_scale`（排版 ≥ 2 阶，含字号）。保留这些字段供 P2 补标。用 `render_diff.py` 复验最终产物。
 
 ## 输出 JSON Schema
 ```json
@@ -21,11 +23,13 @@
   "stage_bg": "#...",
   "design_width": 440,
   "demo_html": "<div class=\"demo\" data-replay><style>...</style>...<script>...</script></div>",
-  "code": "/* 核心可迁移 CSS / JS */\n...",
+  "code": ".demo {\n  border-radius: 14px;\n  padding: 12px;\n  transition: transform var(--dur, 280ms) ease-out;\n}\n.demo:active { transform: scale(.98) }",
   "knobs": [
     {"var": "--dur", "label": "过渡时长", "type": "range", "min": 140, "max": 600, "step": 20, "value": 280, "unit": "ms"}
   ],
   "params": ["缓动 cubic-bezier(.22,1,.36,1)（源码实测）", "背景 #...（tokens.json）"],
+  "design_principle": "保持内容位置稳定，让边框变化传递按压反馈",
+  "adapt_notes": "按照控件宽度限制缩放幅度，保留足够的触摸面积",
   "how": "一句话操作指南（≥8 字）",
   "fresh": "一句话点出真正值得学的新鲜细节（≥8 字）",
   "why": "2-3 句客观拆解，不吹嘘不空话"
