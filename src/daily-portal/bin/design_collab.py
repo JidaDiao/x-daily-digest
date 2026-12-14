@@ -533,13 +533,44 @@ def has_token_stage(item: dict) -> bool:
     return False
 
 
+def demo_verification_issues(item: dict) -> list[str]:
+    """有复刻且提供了协作记录时，必须同时有明确的硬检通过结果与达标分数。"""
+    meta = item.get("craft_meta")
+    cm = meta if isinstance(meta, dict) else {}
+    scores = cm.get("scores") if isinstance(cm.get("scores"), dict) else {}
+    if str(cm.get("winner") or "").strip().lower() == "media_fallback":
+        return ["craft_media_fallback"]
+
+    issues = []
+    checks = (cm, scores, item)
+    if any(x.get("hard_failures") or ("hard_pass" in x and x["hard_pass"] is not True) for x in checks):
+        issues.append("hard_pass_failed")
+    if meta is None:  # 兼容未接入协作流程的复刻，仍保留显式硬检失败。
+        return issues
+
+    has_score = "final" in scores or "final" in cm
+    if has_score:
+        mode = str(cm.get("mode") or "").strip().lower()
+        threshold = MUSE_VERIFIED if mode == "muse_only" else DUAL_VERIFIED
+        try:
+            final = _finite_float(scores.get("final", cm.get("final")), "final")
+        except (ValueError, OverflowError):
+            issues.append("invalid_verification_score")
+        else:
+            if not threshold <= final <= 100:
+                issues.append("verification_below_threshold")
+    if not has_score or not any("hard_pass" in x for x in checks):
+        issues.append("missing_verification")
+    return issues
+
+
 def default_design_view(item: dict, fidelity: str | None) -> str:
     if any(str(item.get(k) or "").strip().lower() in ("app", "ios") for k in ("kind", "platform")):
         return "media"
     if fidelity != "verified" or item.get("fidelity_issues"):
         return "media"
-    if item.get("demo_html"):
-        return "demo"
+    if str(item.get("demo_html") or "").strip():
+        return "media" if demo_verification_issues(item) else "demo"
     return "token" if has_token_stage(item) else "media"
 
 

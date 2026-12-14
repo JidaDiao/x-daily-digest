@@ -822,19 +822,45 @@ def is_directory_homepage_url(url: str) -> bool:
     return all(segment in _LIST_PARTS for segment in parts)
 
 
+_PLACEHOLDER = re.compile(r"(?:(?:todo|tbd|na|none|null|placeholder|待补充?|待定|待填写?|示例|参数|占位符?|暂无|无)\d*)+")
+
+
+def _content_key(text: str) -> str:
+    """去掉分隔符再识别重复或混用的占位词，例如 TODO / TBD、待补充…。"""
+    compact = re.sub(r"[\W_]+", "", text.casefold())
+    return "" if _PLACEHOLDER.fullmatch(compact) else compact
+
+
+def _has_parameter_value(value) -> bool:
+    if isinstance(value, dict):
+        return any(_has_parameter_value(v) for v in value.values())
+    if isinstance(value, list):
+        return any(_has_parameter_value(v) for v in value)
+    if isinstance(value, str):
+        return bool(_content_key(value))
+    return isinstance(value, int) or (isinstance(value, float) and math.isfinite(value))
+
+
 def _valid_parameter(value) -> str:
     if isinstance(value, dict):
         label = value.get("name") or value.get("label") or value.get("key")
         raw = value.get("value")
-        if not label or raw is None or not str(raw).strip():
+        if not isinstance(label, str) or not label.strip() or not _has_parameter_value(raw):
             return ""
         value = f"{label}: {raw}"
     if not isinstance(value, str):
         return ""
-    text = " ".join(value.split()).lower()
-    if len(text) < 3 or re.fullmatch(r"(?:todo|tbd|n/a|none|null|待补充?|示例|参数|占位)[\s\d.…-]*", text):
+    text = " ".join(value.split()).casefold()
+    if len(text) < 3 or not _content_key(text):
         return ""
-    return text if re.search(r"[\w]", text) else ""
+    # 单独检查值，避免用参数名给占位符凑字数。统一对象、全角冒号和空格写法后再去重。
+    parts = re.split(r"[:：=＝]", text, maxsplit=1)
+    if len(parts) == 1:
+        parts = text.split(" ", 1)
+    if len(parts) == 2:
+        label, raw = (s.strip() for s in parts)
+        return f"{label}:{raw}" if label and _content_key(raw) else ""
+    return text
 
 
 def _valid_code(code) -> bool:
@@ -858,29 +884,17 @@ def design_quality_issues(url: str, p: dict) -> list[str]:
 
     def substantive(key):
         value = p.get(key)
-        return isinstance(value, str) and len(re.sub(r"\W", "", value)) >= 8
+        content = _content_key(value) if isinstance(value, str) else ""
+        return len(content) >= 8 and not re.fullmatch(r"(.{1,16})\1+", content)
 
     if not substantive("design_principle") and not (substantive("how") and substantive("fresh")):
         issues.append("missing_design_analysis")
     if p.get("category") in ("color_surface", "typography") and not design_collab.has_token_stage(p):
         issues.append("insufficient_palette" if p["category"] == "color_surface" else "insufficient_type_scale")
-    if p.get("demo_html"):
+    if str(p.get("demo_html") or "").strip():
         if not _valid_code(p.get("code")):
             issues.append("insufficient_code")
-        cm = p.get("craft_meta") if isinstance(p.get("craft_meta"), dict) else {}
-        scores = cm.get("scores") if isinstance(cm.get("scores"), dict) else {}
-        if any(x.get("hard_failures") or ("hard_pass" in x and x["hard_pass"] is not True)
-               for x in (p, cm, scores)):
-            issues.append("hard_pass_failed")
-        final = _safe_float(scores.get("final", cm.get("final")))
-        threshold = design_collab.MUSE_VERIFIED if cm.get("mode") == "muse_only" else design_collab.DUAL_VERIFIED
-        if (cm.get("mode") == "muse_only" and
-                (cm.get("hard_pass", scores.get("hard_pass", p.get("hard_pass"))) is not True or final is None)):
-            issues.append("missing_verification")
-        elif final is None and ("final" in scores or "final" in cm):
-            issues.append("invalid_verification_score")
-        if final is not None and not threshold <= final <= 100:
-            issues.append("verification_below_threshold")
+        issues.extend(design_collab.demo_verification_issues(p))
     if p.get("fidelity") in ("sketch", "rejected"):
         issues.append("design_sketch_rejected")
     reported = p.get("fidelity_issues")
@@ -934,6 +948,9 @@ def _normalize_and_assess_design(it: dict, payload: dict, title: str, summary: s
     code_s = str(p.get("code") or "").strip()
 
     if demo:
+        # 历史条目不追补 v5 内容字段，有协作记录的复刻仍按验真结果降级，保留原图。
+        if dt < DESIGN_V5_DATE and p.get("craft_meta") is not None:
+            issues.extend(design_collab.demo_verification_issues(p))
         if not re.search(r"<style\b", demo, re.I):
             issues.append("missing_style_block")
         if len(demo) < 320:

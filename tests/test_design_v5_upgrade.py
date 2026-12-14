@@ -279,7 +279,7 @@ class DesignV5UpgradeTests(unittest.TestCase):
                     "why": "真实取样高保真展示。", "tags": [cat],
                     "params": ["实测圆角 16px", "实测内边距 20px"],
                     "design_principle": "通过错开的边距强调信息的阅读顺序",
-                    "craft_meta": {"mode": "dual_critic", "winner": "grok", "scores": {"final": 86}},
+                    "craft_meta": {"mode": "dual_critic", "winner": "grok", "hard_pass": True, "scores": {"final": 86}},
                 }
                 if cat == "color_surface":
                     meta["palette"] = ["#141416", "#f5f5f7", "#636366"]
@@ -314,6 +314,29 @@ class DesignV5UpgradeTests(unittest.TestCase):
             self.assertIn("mobbin.com/screens/one", hist["entries"][0]["sites"])
             result = prefs.ingest_feed_items(self.c, exported, strict_design=True)
             self.assertEqual(result["inserted"], 10, result)
+
+            # 保留截图和完整复刻，只修改待校验字段，单独核对每条的拒收原因。
+            defects = [
+                (6, {"params": [{"name": "圆角", "value": []}, {"name": "间距", "value": []}]}, "insufficient_params"),
+                (7, {"params": ["圆角: TODO", "间距: TODO"]}, "insufficient_params"),
+                (8, {"design_principle": "TODO TODO"}, "missing_design_analysis"),
+                (9, {"craft_meta": {"mode": "dual_critic", "scores": {}}}, "missing_verification"),
+                (10, {"craft_meta": {"winner": "media_fallback"}}, "craft_media_fallback"),
+            ]
+            originals = {}
+            for idx, fields, _ in defects:
+                path = blocks / f"{idx:02d}-v5-{idx}.html"
+                originals[path] = path.read_text()
+                header, body = originals[path].split("-->", 1)
+                meta = json.loads(header.removeprefix("<!--meta "))
+                path.write_text(f"<!--meta {json.dumps({**meta, **fields}, ensure_ascii=False)}-->{body}")
+            invalid = subprocess.run(p.args, capture_output=True, text=True)
+            self.assertEqual(invalid.returncode, 2, invalid.stdout + invalid.stderr)
+            for idx, _, reason in defects:
+                self.assertIn(f"{idx:02d}-v5-{idx}.html: {reason}", invalid.stdout)
+            self.assertEqual(json.loads(feed_out.read_text())["items"], exported)
+            for path, content in originals.items():
+                path.write_text(content)
 
             # 同一份合规输入修改为目录首页、空壳分析及短代码，严格构建应逐项报错且不覆盖已导出历史。
             saved = {}

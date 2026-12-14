@@ -11,6 +11,7 @@ from unittest import mock
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path[:0] = [str(ROOT / "src/daily-portal/bin"), str(ROOT / "src/design/tools")]
+import design_collab
 import prefs
 import inspect_site
 import render_diff
@@ -116,6 +117,90 @@ class QualityTests(unittest.TestCase):
         self.assertEqual(self.payload(), before)
         self.assertEqual(self.ingest(item_id="design:ok", payload=HYBRID)["updated"], 1)
 
+    def test_params_count_distinct_substantive_values(self):
+        invalid = [
+            [{"name": "圆角", "value": []}, {"name": "间距", "value": []}],
+            ["圆角: TODO", "间距: TODO"],
+            ["radius: 8px", "Radius：8px", {"name": "Radius", "value": "8px"}],
+        ]
+        for value in (None, {}, [], "  ", "TODO", "TBD", "n/a", "None", "null", "待补充", "占位", "...",
+                      ["TODO"], {"min": None, "max": ""}):
+            invalid.append(["圆角 8px", {"name": "间距", "value": value}])
+            if isinstance(value, str):
+                invalid.append(["圆角 8px", f"Spacing：{value}"])
+        for params in invalid:
+            with self.subTest(params=params):
+                r = self.ingest(params=params, **HYBRID)
+                self.assertEqual(r["reasons"], {"insufficient_params": 1})
+        valid = [{"name": "间距", "value": 0}, "圆角: TBD", "Transition: 240ms ease-out"]
+        self.assertEqual(self.ingest(params=valid, **HYBRID)["inserted"], 1)
+
+    def test_placeholder_analysis_cannot_substitute_for_explanation(self):
+        how = "Press the button to reveal details"
+        fresh = "用亮度变化提示按钮已被按下"
+        for text in ("TODO TODO", "TBD / n/a / null", "待补充，待补充，占位", "测试测试测试测试"):
+            for principle, action, effect in ((text, "", ""), ("", text, fresh), ("", how, text)):
+                with self.subTest(principle=principle, how=action, fresh=effect):
+                    r = self.ingest(design_principle=principle, how=action, fresh=effect, **HYBRID)
+                    self.assertEqual(r["reasons"], {"missing_design_analysis": 1})
+        self.assertEqual(self.ingest(design_principle="TODO TODO", how=how, fresh=fresh, **HYBRID)["inserted"], 1)
+
+    def test_craft_metadata_requires_explicit_pass_and_passing_score(self):
+        for mode in ("muse_only", "dual_bakeoff", "dual_critic", "dual_review"):
+            threshold = 75 if mode == "muse_only" else 78
+            valid = {"mode": mode, "hard_pass": True, "scores": {"final": threshold}}
+            for cm, reason in [
+                ({"mode": mode, "scores": {}}, "missing_verification"),
+                ({"mode": mode, "scores": valid["scores"]}, "missing_verification"),
+                ({**valid, "scores": {}}, "missing_verification"),
+                ({**valid, "hard_pass": 1}, "hard_pass_failed"),
+                ({**valid, "scores": {"final": True}}, "invalid_verification_score"),
+                ({**valid, "scores": {"final": threshold - 0.1}}, "verification_below_threshold"),
+                ({**valid, "winner": "media_fallback"}, "craft_media_fallback"),
+            ]:
+                with self.subTest(cm=cm):
+                    item = {**HYBRID, "craft_meta": cm}
+                    self.assertEqual(self.ingest(**item)["reasons"], {reason: 1})
+                    self.assertEqual(design_collab.default_design_view(item, "verified"), "media")
+            r = self.ingest(craft_meta=valid, **HYBRID)
+            self.assertEqual(r["inserted"] + r["updated"], 1, r)
+            self.assertEqual(self.payload()["default_view"], "demo")
+
+    def test_unverified_hybrid_strict_rejects_and_soft_marks_without_prefilled_fidelity(self):
+        for cm, reason in [
+            ({}, "missing_verification"),
+            ({"mode": "dual_critic", "scores": {}}, "missing_verification"),
+            ({"mode": "dual_critic", "winner": "media_fallback", "scores": {}}, "craft_media_fallback"),
+            ({"winner": "media_fallback"}, "craft_media_fallback"),
+        ]:
+            with self.subTest(cm=cm):
+                item = {"demo_html": DEMO, "code": CODE, "presentation": "hybrid", "craft_meta": cm}
+                strict = self.ingest(payload=item)
+                self.assertEqual(strict["reasons"], {reason: 1})
+                self.assertEqual(strict["inserted"] + strict["updated"], 0)
+                soft = self.ingest(strict=False, payload=item)
+                self.assertEqual(soft["inserted"] + soft["updated"], 1)
+                p = self.payload()
+                self.assertEqual((p["fidelity"], p["default_view"]), ("sketch", "media"))
+                self.assertIn(reason, p["fidelity_issues"])
+
+    def test_legacy_hybrid_keeps_reference_without_promoting_unverified_demo(self):
+        item = {"date": "2026-12-11", "params": [], "demo_html": DEMO, "craft_meta": {"winner": "media_fallback"}}
+        self.assertEqual(self.ingest(**item)["inserted"], 1)
+        p = self.payload()
+        self.assertEqual((p["fidelity"], p["default_view"]), ("sketch", "media"))
+        self.assertEqual(p["fidelity_issues"], ["craft_media_fallback"])
+        self.assertEqual(self.ingest(date="2026-12-11", params=[], demo_html=DEMO)["updated"], 1)
+        self.assertEqual(self.payload()["default_view"], "demo")
+
+    def test_whitespace_demo_does_not_require_code_or_override_stage(self):
+        for fields, view in [({}, "media"), ({"category": "typography", "type_scale": SCALE}, "token")]:
+            with self.subTest(view=view):
+                item = {**fields, "demo_html": " \n\t ", "craft_meta": {"mode": "dual_critic", "scores": {}}}
+                self.assertEqual(design_collab.default_design_view(item, "verified"), view)
+                self.assertEqual(self.ingest(**item)["filtered"], 0)
+                self.assertEqual(self.payload()["default_view"], view)
+
     def test_retry_validates_stored_fields_and_persists_corrected_url(self):
         self.assertEqual(self.ingest(date="0000", params=[])["reasons"], {"invalid_design_date": 1})
         item = {"item_id": "design:retry", "kind": "App", "url": "https://refero.design"}
@@ -132,7 +217,7 @@ class QualityTests(unittest.TestCase):
     def test_payload_default_view_priorities(self):
         for index, (fields, fidelity, view) in enumerate([
             ({**HYBRID, "craft_meta": SOLO}, "verified", "demo"),
-            ({**HYBRID, "category": "layout", "craft_meta": {"mode": "dual_critic", "scores": {"final": 78}}}, "verified", "demo"),
+            ({**HYBRID, "category": "layout", "craft_meta": {"mode": "dual_critic", "hard_pass": True, "scores": {"final": 78}}}, "verified", "demo"),
             ({**HYBRID, "category": "typography", "type_scale": SCALE}, "verified", "demo"),
             ({"category": "typography", "type_scale": SCALE}, "verified", "token"),
             ({"category": "color_surface", "palette": PALETTE}, "verified", "token"),
