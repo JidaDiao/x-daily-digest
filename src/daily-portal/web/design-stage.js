@@ -175,13 +175,16 @@
     const fixedScaleRaw = Number(getField(item, "demo_scale") || 0);
     const fixedScale = Number.isFinite(fixedScaleRaw) && fixedScaleRaw >= 0.35 && fixedScaleRaw <= 1.2 ? fixedScaleRaw : 0;
     const itemIdJson = JSON.stringify(item.item_id || item.element_id || "").replace(/</g, "\\u003c");
-    const pad = isFull ? "0" : (opts.thumbnail ? "10px" : "14px");
-    const ov = opts.thumbnail ? "hidden" : "auto";
+    const fitCard = !opts.thumbnail && !!opts.fitCard;
+    const isCompact = !!opts.thumbnail || fitCard;
+    const pad = isFull ? "0" : (isCompact ? "10px" : "14px");
+    const ov = isCompact ? "hidden" : "auto";
+    const fitCardRule = fitCard ? "\nhtml,body{overflow:hidden!important;overscroll-behavior:auto}" : "";
     return `<!doctype html><html><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
 <style>
 *{box-sizing:border-box}
 html,body{margin:0;width:100%;height:100%;font-family:-apple-system,BlinkMacSystemFont,"SF Pro Text","PingFang SC","Noto Sans SC",sans-serif;background:${bg};color:#151514;-webkit-font-smoothing:antialiased}
-body{min-height:100%;display:grid;place-items:center;padding:${pad};overflow:${ov}}
+body{min-height:100%;display:grid;place-items:center;padding:${pad};overflow:${ov}}${fitCardRule}
 .ds-scale-host{width:${designW ? designW + "px" : "100%"};max-width:${designW ? "none" : "100%"};display:grid;place-items:center;transform-origin:center center}
 .mac-win{width:min(100%,420px);border-radius:14px;background:rgba(255,255,255,.94);border:1px solid rgba(0,0,0,.09);box-shadow:0 2px 6px rgba(0,0,0,.05),0 16px 36px -20px rgba(0,0,0,.28);overflow:hidden}
 .mac-bar{height:30px;padding:0 12px;display:flex;align-items:center;gap:6px;background:rgba(244,244,246,.92);border-bottom:1px solid rgba(0,0,0,.07);font-size:11.5px;color:#52525b}
@@ -196,17 +199,17 @@ body{min-height:100%;display:grid;place-items:center;padding:${pad};overflow:${o
 const ITEM_ID=${itemIdJson};
 const DESIGN_W=${designW};
 const FIXED_SCALE=${fixedScale};
-const IS_THUMB=${opts.thumbnail ? "true" : "false"};
+const FIT_BOUNDS=${isCompact ? "true" : "false"};
 function fitHost(){
   const host=document.getElementById("ds-host");
   if(!host)return;
   host.style.transform="";
-  const pad=${isFull ? 0 : (opts.thumbnail ? 20 : 28)};
+  const pad=${isFull ? 0 : (isCompact ? 20 : 28)};
   const aw=Math.max(120,window.innerWidth-pad);
   const ah=Math.max(120,window.innerHeight-pad);
   let sc=FIXED_SCALE||1;
   if(DESIGN_W&&aw<DESIGN_W)sc=Math.min(sc,aw/DESIGN_W);
-  if(IS_THUMB){
+  if(FIT_BOUNDS){
     const r=host.getBoundingClientRect();
     if(r.width>aw||r.height>ah)sc=Math.min(sc,aw/Math.max(r.width,1),ah/Math.max(r.height,1));
   }
@@ -268,6 +271,7 @@ setTimeout(()=>{const r=document.querySelector("[data-replay]");if(r){r.classLis
 .ds-wrap.is-thumb .ds-swatch{cursor:default;padding:8px 6px}
 .ds-wrap.is-thumb .ds-swatch strong,.ds-wrap.is-thumb .ds-swatch small{display:none}
 .ds-type{width:100%;height:100%;padding:20px 22px;display:flex;flex-direction:column;justify-content:center;gap:12px;overflow:auto;background:var(--surface);color:var(--fg)}
+.ds-wrap.is-card-fit .ds-type{overflow:hidden;justify-content:flex-start;padding:14px 16px;gap:8px}
 .ds-type-row{display:flex;flex-direction:column;gap:2px;padding-bottom:10px;border-bottom:1px solid var(--border)}
 .ds-type-row:last-child{border-bottom:0;padding-bottom:0}
 .ds-type-meta{font:500 11px/1.2 ui-monospace,SFMono-Regular,Menlo,monospace;color:var(--muted);font-variant-numeric:tabular-nums}
@@ -698,8 +702,9 @@ setTimeout(()=>{const r=document.querySelector("[data-replay]");if(r){r.classLis
   function createStage(item, options = {}) {
     injectStyles();
     const isThumb = !!options.thumbnail;
+    const fitCard = !isThumb && !!options.fitCard;
     const wrap = document.createElement("div");
-    wrap.className = "ds-wrap" + (isThumb ? " is-thumb" : "");
+    wrap.className = "ds-wrap" + (isThumb ? " is-thumb" : "") + (fitCard ? " is-card-fit" : "");
     const mediaList = extractMedia(item);
     const demoHtml = String(getField(item, "demo_html") || "").trim();
     const palette = getField(item, "palette");
@@ -731,7 +736,7 @@ setTimeout(()=>{const r=document.querySelector("[data-replay]");if(r){r.classLis
       ifr.className = "ds-demo-frame";
       ifr.setAttribute("sandbox", "allow-scripts");
       ifr.setAttribute("title", item.title || "设计演示");
-      const srcdoc = buildDemoSrcdoc(item, { thumbnail: isThumb });
+      const srcdoc = buildDemoSrcdoc(item, { thumbnail: isThumb, fitCard });
       if (isThumb) {
         ifr.tabIndex = -1;
         ifr._lazySrcdoc = srcdoc;

@@ -758,8 +758,41 @@ test("createStage preserves full hybrid track switcher and manual tab switching"
     assert.deepEqual(tabs.map(b => b.getAttribute("aria-selected")), ["false", "false", "true"]);
     assert.deepEqual(panes.map(p => p.hidden), [true, true, false]);
     assert.deepEqual(engaged, ["switch_media", "switch_token"]);
+
+    // fitCard mode marks wrapper as is-card-fit without breaking multi-track switcher
+    const fitStage = DS.createStage(item, { fitCard: true });
+    assert.ok(fitStage.el.className.split(/\s+/).includes("is-card-fit"));
+    assert.ok(!fitStage.el.className.split(/\s+/).includes("is-thumb"));
+    const fitIframe = fitStage.getIframe();
+    assert.ok(fitIframe, "fitCard demo track should mount iframe");
+    const fitDoc = fitIframe.getAttribute("srcdoc") || "";
+    assert.match(fitDoc, /overflow:hidden!important;overscroll-behavior:auto/);
+    assert.match(fitDoc, /const FIT_BOUNDS=true;/);
   } finally {
     if (prevDoc === undefined) delete global.document;
     else global.document = prevDoc;
   }
+});
+
+test("buildDemoSrcdoc supports fitCard scroll lock while preserving default zoom scrolling", () => {
+  const item = {
+    item_id: "design:2026-12-15:gsap-fit",
+    title: "GSAP Fit",
+    kind: "Web",
+    payload: { demo_html: SAMPLE_DEMO },
+  };
+  const defaultDoc = DS.buildDemoSrcdoc(item);
+  assert.match(defaultDoc, /overflow:auto/);
+  assert.match(defaultDoc, /const FIT_BOUNDS=false;/);
+  assert.doesNotMatch(defaultDoc, /overflow:hidden!important/);
+
+  const fitDoc = DS.buildDemoSrcdoc(item, { fitCard: true });
+  assert.match(fitDoc, /overflow:hidden/);
+  assert.match(fitDoc, /overflow:hidden!important;overscroll-behavior:auto/);
+  assert.match(fitDoc, /const FIT_BOUNDS=true;/);
+
+  const thumbDoc = DS.buildDemoSrcdoc(item, { thumbnail: true, fitCard: true });
+  assert.match(thumbDoc, /overflow:hidden/);
+  assert.match(thumbDoc, /const FIT_BOUNDS=true;/);
+  assert.doesNotMatch(thumbDoc, /overflow:hidden!important/);
 });
