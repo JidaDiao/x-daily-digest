@@ -16,7 +16,7 @@
 <link rel="icon" href="/favicon.ico?v=dot1" sizes="48x48">
 <link rel="icon" type="image/svg+xml" href="/favicon.svg?v=dot1">
 <link rel="icon" type="image/png" href="/icon-192.png?v=dot1" sizes="192x192">
-<script src="/design-stage.js?v=1"></script>
+<script src="/design-stage.js?v=2"></script>
 <style>
 @property --pb-k{syntax:'<number>';inherits:true;initial-value:1}
 :root{
@@ -265,6 +265,17 @@ kbd{
 .card-why-fold summary span{white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
 .card-why-fold[open] summary svg{transform:rotate(180deg)}
 .card-why-fold .why-detail{padding:6px 0 2px;color:var(--fg);display:grid;gap:4px}
+.card-why-btn{
+  width:100%;border:0;text-align:left;cursor:pointer;flex:none;
+  font-size:12.5px;line-height:1.4;font-weight:500;color:var(--muted);
+  border-radius:10px;background:var(--surface-2);padding:7px 11px;min-height:34px;
+  display:flex;align-items:center;justify-content:space-between;gap:8px;
+  touch-action:manipulation;-webkit-tap-highlight-color:transparent;
+  transition:background .15s var(--ease),color .15s var(--ease);
+}
+.card-why-btn:active{background:color-mix(in srgb,var(--fg) 10%,var(--surface-2));color:var(--fg)}
+.card-why-btn span{min-width:0;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.card-why-btn svg{flex:none;opacity:.7;transform:rotate(-90deg)}
 .design-tools{display:flex;gap:7px;flex-wrap:wrap;align-items:center;flex:none}
 .mini-btn{
   border:1px solid var(--border);background:transparent;color:var(--fg);
@@ -344,6 +355,7 @@ kbd{
 .card-body-pb{
   position:absolute;left:0;right:0;bottom:0;height:46px;
   pointer-events:none;z-index:4;
+  display:flex;align-items:flex-end;justify-content:center;padding-bottom:6px;
   opacity:0;transition:opacity .25s var(--ease);
 }
 .card-body-wrap.has-more-below .card-body-pb{opacity:1}
@@ -351,9 +363,24 @@ kbd{
   content:"";position:absolute;inset:0;pointer-events:none;
   background:linear-gradient(to bottom,
     transparent 0%,
-    color-mix(in srgb,var(--surface) 56%,transparent) 58%,
+    color-mix(in srgb,var(--surface) 64%,transparent) 54%,
     var(--surface) 100%);
 }
+.card-more-btn{
+  position:relative;z-index:1;pointer-events:none;
+  border:1px solid var(--border-strong);
+  background:color-mix(in srgb,var(--surface) 94%,transparent);
+  color:var(--fg);border-radius:999px;padding:5px 12px;min-height:30px;
+  font:600 12px/1 inherit;cursor:pointer;
+  display:inline-flex;align-items:center;gap:4px;
+  -webkit-backdrop-filter:blur(10px);backdrop-filter:blur(10px);
+  box-shadow:0 4px 14px -6px rgba(0,0,0,.22);
+  touch-action:manipulation;-webkit-tap-highlight-color:transparent;
+  transition:transform .14s var(--ease),background .15s var(--ease);
+}
+.card-body-wrap.has-more-below .card-more-btn{pointer-events:auto}
+.card-more-btn:active{transform:scale(.95);background:var(--surface-2)}
+.card-more-btn svg{width:13px;height:13px;display:block;flex:none}
 
 /* ================= 手机端（< 680px）：露边居中竖滑吸附卡片流 ================= */
 .topbar{
@@ -380,9 +407,8 @@ kbd{
   border-bottom:1px solid var(--border);flex:none;
 }
 .card-body{
-  flex:1 1 auto;min-height:0;overflow-y:auto;overscroll-behavior:auto;
-  padding:16px 17px 18px;display:flex;flex-direction:column;gap:11px;
-  -webkit-overflow-scrolling:touch;
+  flex:1 1 auto;min-height:0;overflow:hidden;
+  padding:13px 15px 13px;display:flex;flex-direction:column;gap:9px;
 }
 .card-title{
   font-size:20px;font-weight:720;letter-spacing:-.025em;line-height:1.28;
@@ -469,6 +495,23 @@ kbd{
   .slide.is-dismissed .card{opacity:.36}
   .card-foot .act-btn.icon-only{width:40px;height:40px;min-width:40px;min-height:40px}
   .card-foot .act-btn svg{width:16.5px;height:16.5px}
+  /* 手机端卡片严禁内滚：舞台按剩余高度弹性让位，溢出内容交由底部抽屉承接 */
+  .design-stage{
+    flex:0 1 clamp(190px,32dvh,290px);
+    min-height:156px;
+    display:block;
+  }
+  .design-stage > .ds-wrap{
+    position:absolute;inset:0;width:100%;height:100%;
+  }
+  .card .news-media-item img,
+  .card .news-media-video{
+    max-height:clamp(140px,24dvh,210px);
+  }
+  .card .news-media.is-multi .news-media-item img{
+    height:124px;max-height:124px;
+  }
+  .card-body-pb{height:58px;padding-bottom:8px}
   .empty-card{min-height:260px}
 }
 
@@ -615,7 +658,9 @@ kbd{
   }
   .load-more-btn:hover{background:var(--surface-2)}
   .sheet-mask{align-items:center}
-  .sheet{border-radius:20px;padding:18px 20px}
+  .sheet{border-radius:20px}
+  .sheet-head{padding:16px 20px 12px}
+  #sheet-body{padding:14px 20px 20px}
 }
 @media (min-width:821px){
   .split-layout{grid-template-columns:minmax(248px,40%) minmax(0,1fr);gap:14px}
@@ -643,7 +688,7 @@ kbd{
   .row-quick-acts{opacity:1}
 }
 
-/* 放大检视弹层 */
+/* 放大检视弹层（支持设计卡底部实时调参台） */
 .zoom-mask{
   position:fixed;inset:0;z-index:90;background:rgba(10,10,10,.78);
   display:none;align-items:center;justify-content:center;padding:14px;
@@ -652,10 +697,38 @@ kbd{
 .zoom-box{
   width:min(96vw,980px);height:min(86dvh,760px);border-radius:20px;overflow:hidden;
   position:relative;background:var(--surface);border:1px solid var(--border);
-  display:flex;align-items:center;justify-content:center;
+  display:flex;flex-direction:column;
 }
-.zoom-box img{max-width:100%;max-height:100%;object-fit:contain;display:block}
-.zoom-close{position:absolute;top:10px;left:10px;z-index:20}
+.zoom-bar{
+  position:absolute;top:10px;left:10px;z-index:20;
+  display:flex;align-items:center;gap:8px;pointer-events:none;
+}
+.zoom-bar > *{pointer-events:auto}
+.zoom-stage{
+  flex:1 1 auto;min-height:0;width:100%;position:relative;
+  display:flex;align-items:center;justify-content:center;overflow:hidden;
+}
+.zoom-stage img{max-width:100%;max-height:100%;object-fit:contain;display:block}
+.zoom-knobs-toggle{
+  background:color-mix(in srgb,var(--surface) 88%,transparent);
+  border-color:var(--border);min-height:36px;padding:6px 12px;
+  -webkit-backdrop-filter:blur(12px);backdrop-filter:blur(12px);
+  box-shadow:0 6px 18px -12px rgba(0,0,0,.35);
+}
+.zoom-knobs-toggle[hidden]{display:none}
+.zoom-knobs-toggle[aria-pressed="true"]{
+  background:var(--fg);color:var(--surface);
+  border-color:color-mix(in srgb,var(--surface) 28%,transparent);
+  box-shadow:0 6px 18px -10px rgba(0,0,0,.55);
+}
+.zoom-knobs{
+  flex:0 0 auto;max-height:42%;overflow-y:auto;overscroll-behavior:contain;
+  -webkit-overflow-scrolling:touch;
+  border-top:1px solid var(--border);background:var(--surface);
+  padding:12px 14px calc(12px + env(safe-area-inset-bottom));
+}
+.zoom-knobs[hidden]{display:none}
+.zoom-knobs .knobs-panel{margin:0}
 
 /* 轻弹原因 Chips 条 */
 .reason-toast{
@@ -688,12 +761,21 @@ kbd{
 }
 .sheet-mask.open{display:flex}
 .sheet{
-  width:100%;max-width:560px;max-height:82dvh;overflow-y:auto;overscroll-behavior:contain;
+  width:100%;max-width:560px;max-height:82dvh;overflow:hidden;
+  display:flex;flex-direction:column;
   background:var(--surface);color:var(--fg);border:1px solid var(--border);
-  border-radius:24px;padding:18px 18px calc(18px + env(safe-area-inset-bottom));
+  border-radius:24px;
   box-shadow:0 24px 64px rgba(0,0,0,.35);
 }
-.sheet-head{display:flex;align-items:center;justify-content:space-between;gap:10px;margin-bottom:14px}
+.sheet-head{
+  display:flex;align-items:center;justify-content:space-between;gap:10px;flex:none;
+  padding:16px 18px 12px;border-bottom:1px solid var(--border);
+}
+#sheet-body{
+  flex:1 1 auto;min-height:0;overflow-y:auto;overscroll-behavior:contain;
+  -webkit-overflow-scrolling:touch;
+  padding:14px 18px calc(18px + env(safe-area-inset-bottom));
+}
 .sheet-head h3{font-size:17px;font-weight:700}
 .sheet-head-actions{display:flex;align-items:center;gap:8px}
 .vault-link-btn{
@@ -731,6 +813,20 @@ kbd{
 .cmt-box button{
   min-height:42px;padding:0 16px;border-radius:12px;border:0;
   background:var(--fg);color:var(--surface);font-weight:600;cursor:pointer;
+}
+.sheet-detail{display:flex;flex-direction:column;gap:12px}
+.sheet-detail-title{
+  font-size:19px;font-weight:720;letter-spacing:-.025em;line-height:1.3;
+  text-wrap:balance;word-break:break-word;
+}
+.sheet-detail-note{
+  padding:10px 12px;border-radius:10px;background:var(--surface-2);
+  font-size:13.5px;line-height:1.6;display:grid;gap:6px;
+  color:color-mix(in srgb,var(--fg) 90%,transparent);
+}
+.sheet-detail-foot{
+  margin-top:4px;padding-top:12px;border-top:1px solid var(--border);
+  display:flex;align-items:center;justify-content:space-between;gap:8px;flex-wrap:wrap;
 }
 
 .empty-panel{
@@ -812,8 +908,12 @@ kbd{
 
 <div class="zoom-mask" id="zoom-mask">
   <div class="zoom-box" role="dialog" aria-modal="true" aria-label="放大检视">
-    <button class="icon-btn zoom-close" id="zoom-close" type="button" aria-label="退出放大"></button>
-    <div id="zoom-stage" style="width:100%;height:100%;display:flex;align-items:center;justify-content:center"></div>
+    <div class="zoom-bar">
+      <button class="icon-btn zoom-close" id="zoom-close" type="button" aria-label="退出放大"></button>
+      <button class="mini-btn zoom-knobs-toggle" id="zoom-knobs-toggle" type="button" hidden></button>
+    </div>
+    <div id="zoom-stage" class="zoom-stage"></div>
+    <div class="zoom-knobs" id="zoom-knobs" hidden></div>
   </div>
 </div>
 
@@ -892,6 +992,8 @@ kbd{
   const zoomMask = document.getElementById("zoom-mask");
   const zoomStage = document.getElementById("zoom-stage");
   const zoomClose = document.getElementById("zoom-close");
+  const zoomKnobs = document.getElementById("zoom-knobs");
+  const zoomKnobsToggle = document.getElementById("zoom-knobs-toggle");
   if (zoomClose) zoomClose.innerHTML = DS ? DS.icon("close", 17) : SVG.close;
   if (sheetClose) sheetClose.innerHTML = DS ? DS.icon("close", 16) : SVG.close;
 
@@ -922,6 +1024,7 @@ kbd{
   let curDesktopUserPickedId = null;
   let pendingExternalOpen = null;
   let scrollEndClearTimer = null;
+  let activeSheetScrollCleanup = null;
   const activeBodyObservers = new Set();
   let toastTimer = null;
   let feedSeq = 0;
@@ -1058,15 +1161,27 @@ kbd{
     }
   }
 
-  function createBodyWrap(bodyClassName) {
+  function createBodyWrap(bodyClassName, opts = {}) {
     const wrap = document.createElement("div");
     wrap.className = "card-body-wrap";
     const body = document.createElement("div");
     body.className = bodyClassName;
     const pb = document.createElement("div");
     pb.className = "card-body-pb";
-    pb.setAttribute("aria-hidden", "true");
+    if (!opts.item) pb.setAttribute("aria-hidden", "true");
     mountPbLayers(pb, BODY_PB_STOPS, "bottom", false);
+    if (opts.item) {
+      const moreBtn = document.createElement("button");
+      moreBtn.type = "button";
+      moreBtn.className = "card-more-btn";
+      const label = opts.item.channel === "design" ? "展开详情" : "展开全文";
+      moreBtn.innerHTML = `<span>${label}</span>${SVG.down}`;
+      moreBtn.onclick = e => {
+        e.stopPropagation();
+        openItemDetailSheet(opts.item, "expand_summary");
+      };
+      pb.appendChild(moreBtn);
+    }
     wrap.append(body, pb);
     return { wrap, body };
   }
@@ -1076,6 +1191,12 @@ kbd{
     const wrap = body.parentElement;
     if (!wrap || !wrap.classList.contains("card-body-wrap")) return;
     const overflow = body.scrollHeight - body.clientHeight;
+    if (body.classList.contains("card-body")) {
+      // 手机端卡片严禁内滚，仅检测静态裁切溢出并呈现「展开全文」入口
+      if (body.scrollTop !== 0) body.scrollTop = 0;
+      wrap.classList.toggle("has-more-below", overflow > 6);
+      return;
+    }
     const remaining = overflow - body.scrollTop;
     wrap.classList.toggle("has-more-below", overflow > 10 && remaining > 10);
   }
@@ -1086,10 +1207,11 @@ kbd{
 
   function attachBodyScrollMonitor(body, item) {
     let raf = 0;
+    const isScrollablePane = body.classList.contains("inspector-body");
     const sync = () => {
       raf = 0;
       updateBodyOverflow(body);
-      if (!item || !body.isConnected) return;
+      if (!isScrollablePane || !item || !body.isConnected) return;
       const overflow = body.scrollHeight - body.clientHeight;
       if (overflow > 10) {
         const depth = Math.max(0, Math.min(1, body.scrollTop / overflow));
@@ -1102,7 +1224,7 @@ kbd{
     const schedule = () => {
       if (!raf) raf = requestAnimationFrame(sync);
     };
-    body.addEventListener("scroll", schedule, { passive: true });
+    if (isScrollablePane) body.addEventListener("scroll", schedule, { passive: true });
     body.addEventListener("load", schedule, true);
     body._syncOverflow = schedule;
     if (typeof ResizeObserver !== "undefined") {
@@ -1660,7 +1782,10 @@ kbd{
       }
     }
     const item = itemId ? itemMap.get(itemId) : null;
-    if (item) item._iframe = null;
+    if (item) {
+      item._iframe = null;
+      if (teardown) item._stagePostKnobs = null;
+    }
   }
 
   function restoreSlideMedia(sec, item) {
@@ -1694,19 +1819,123 @@ kbd{
     }
   }
 
-  function openZoom(item) {
+  function hasCopyAiData(item) {
+    const p = (item && item.payload) || {};
+    return Boolean(
+      p.code ||
+      (Array.isArray(p.palette) && p.palette.length) ||
+      (Array.isArray(p.type_scale) && p.type_scale.length)
+    );
+  }
+
+  function makeCopyAiBtn(item) {
+    const cb = document.createElement("button");
+    cb.type = "button";
+    cb.className = "mini-btn pri";
+    cb.innerHTML = `${DS.icon("copy", 13)} 复制给 AI`;
+    cb.onclick = async () => {
+      sendInteract(item, "copy_ai");
+      try {
+        await navigator.clipboard.writeText(DS.buildAiPrompt(item));
+        cb.innerHTML = `${DS.icon("check", 13)} 已复制`;
+        setTimeout(() => { cb.innerHTML = `${DS.icon("copy", 13)} 复制给 AI`; }, 1500);
+      } catch (_) {}
+    };
+    return cb;
+  }
+
+  function buildKnobsPanel(item, validKnobs, onUpdate) {
+    const panel = document.createElement("div");
+    panel.className = "knobs-panel";
+    const rawValues = item._knobValues && typeof item._knobValues === "object"
+      ? { ...item._knobValues }
+      : {};
+    const curVars = {};
+    validKnobs.forEach(k => {
+      const initVal = rawValues[k.var] !== undefined ? rawValues[k.var] : k.value;
+      rawValues[k.var] = initVal;
+      curVars[k.var] = String(initVal) + k.unit;
+      const lb = document.createElement("label");
+      const hd = document.createElement("strong");
+      const valSpan = document.createElement("span");
+      valSpan.textContent = curVars[k.var];
+      hd.append(document.createTextNode(k.label), valSpan);
+      const inp = document.createElement(k.type === "select" ? "select" : "input");
+      if (k.type === "select") {
+        k.options.forEach(o => {
+          const op = document.createElement("option");
+          op.value = o;
+          op.textContent = o;
+          if (String(o) === String(initVal)) op.selected = true;
+          inp.appendChild(op);
+        });
+      } else {
+        inp.type = k.type;
+        if (k.type === "range") { inp.min = k.min; inp.max = k.max; inp.step = k.step; }
+        inp.value = initVal;
+      }
+      inp.oninput = () => {
+        sendInteract(item, "knob");
+        rawValues[k.var] = inp.value;
+        item._knobValues = { ...rawValues };
+        curVars[k.var] = inp.value + k.unit;
+        valSpan.textContent = curVars[k.var];
+        if (onUpdate) onUpdate({ ...curVars });
+      };
+      lb.append(hd, inp);
+      panel.appendChild(lb);
+    });
+    return { panel, getVars: () => ({ ...curVars }) };
+  }
+
+  function resetZoomKnobs() {
+    if (zoomKnobs) {
+      zoomKnobs.innerHTML = "";
+      zoomKnobs.hidden = true;
+    }
+    if (zoomKnobsToggle) {
+      zoomKnobsToggle.hidden = true;
+      zoomKnobsToggle.onclick = null;
+      zoomKnobsToggle.setAttribute("aria-pressed", "false");
+    }
+  }
+
+  function openZoom(item, opts = {}) {
     if (!DS) return;
     lastFocusBeforeZoom = document.activeElement instanceof HTMLElement ? document.activeElement : null;
     feedEl.querySelectorAll("video").forEach(v => { try { v.pause(); } catch (_) {} });
     releaseContainerMedia(zoomStage, null, true);
     zoomStage.innerHTML = "";
+    resetZoomKnobs();
     zoomItemId = item.item_id;
     zoomIframe = null;
     const built = DS.createStage(item, {
       thumbnail: false,
+      fitCard: false,
+      onEngage: tool => sendInteract(item, tool),
       onIframe: ifr => { zoomIframe = ifr; },
     });
     zoomStage.appendChild(built.el);
+
+    const p = item.payload || {};
+    const validKnobs = DS.normalizeKnobs(p.knobs);
+    if (validKnobs.length && p.demo_html && zoomKnobs && zoomKnobsToggle) {
+      const { panel, getVars } = buildKnobsPanel(item, validKnobs, vars => {
+        built.postKnobs(vars);
+        if (typeof item._stagePostKnobs === "function") item._stagePostKnobs(vars);
+      });
+      zoomKnobs.appendChild(panel);
+      const setKnobsOpen = open => {
+        zoomKnobs.hidden = !open;
+        zoomKnobsToggle.setAttribute("aria-pressed", open ? "true" : "false");
+        if (open) built.postKnobs(getVars());
+      };
+      zoomKnobsToggle.innerHTML = `${DS.icon("sliders", 14)} 调参`;
+      zoomKnobsToggle.hidden = false;
+      zoomKnobsToggle.onclick = () => setKnobsOpen(zoomKnobs.hidden);
+      if (opts.showKnobs) setKnobsOpen(true);
+    }
+
     const v = zoomStage.querySelector("video");
     if (v && !document.hidden) DS.activateVideo(v, item, () => !document.hidden && zoomMask.classList.contains("open"));
     zoomMask.classList.add("open");
@@ -1721,6 +1950,7 @@ kbd{
     feedEl.querySelectorAll("video").forEach(v => { try { v.pause(); } catch (_) {} });
     releaseContainerMedia(zoomStage, null, true);
     zoomStage.innerHTML = "";
+    resetZoomKnobs();
     zoomItemId = null;
     zoomIframe = null;
     const img = document.createElement("img");
@@ -1735,6 +1965,7 @@ kbd{
   function closeZoom() {
     releaseContainerMedia(zoomStage, null, true);
     zoomStage.innerHTML = "";
+    resetZoomKnobs();
     zoomIframe = null;
     zoomItemId = null;
     zoomMask.classList.remove("open");
@@ -1751,8 +1982,10 @@ kbd{
     if (!item) return;
     const st = item.state || {};
     const sel = CSS.escape(id);
-    feedEl.querySelectorAll(`[data-item-id="${sel}"]`).forEach(host => {
-      host.classList.toggle("is-dismissed", st.vote === "dislike");
+    document.querySelectorAll(`[data-item-id="${sel}"]`).forEach(host => {
+      if (host.matches(".slide, .row-card")) {
+        host.classList.toggle("is-dismissed", st.vote === "dislike");
+      }
       host.querySelectorAll("[data-act]").forEach(btn => {
         const a = btn.dataset.act;
         const on = a === "fav" ? !!st.fav : (a === "comment" ? !!st.comment : st.vote === a);
@@ -1815,6 +2048,54 @@ kbd{
     return b;
   }
 
+  function renderNewsMediaEl(mediaItems, item, onLayoutChange) {
+    if (!mediaItems.length) return null;
+    const wrap = document.createElement("div");
+    wrap.className = "news-media" + (mediaItems.length > 1 ? " is-multi" : "");
+    const pruneWrap = () => {
+      if (!wrap.children.length) wrap.remove();
+      else wrap.classList.toggle("is-multi", wrap.children.length > 1);
+      if (onLayoutChange) onLayoutChange();
+    };
+    mediaItems.forEach(m => {
+      if (m.isVideo) {
+        const vid = document.createElement("video");
+        vid.className = "news-media-video";
+        vid.dataset.src = m.src;
+        vid.src = m.src;
+        vid.controls = true;
+        vid.playsInline = true;
+        vid.muted = true;
+        vid.preload = "metadata";
+        if (m.poster) vid.poster = m.poster;
+        if (onLayoutChange) vid.onloadedmetadata = onLayoutChange;
+        vid.onerror = () => {
+          if (!vid.getAttribute("src")) return;
+          vid.remove();
+          pruneWrap();
+        };
+        wrap.appendChild(vid);
+      } else {
+        const btn = document.createElement("button");
+        btn.type = "button";
+        btn.className = "news-media-item";
+        btn.setAttribute("aria-label", "放大查看附图");
+        const img = document.createElement("img");
+        img.src = m.src;
+        img.alt = m.alt;
+        img.loading = "lazy";
+        img.decoding = "async";
+        img.referrerPolicy = "no-referrer";
+        if (onLayoutChange) img.onload = onLayoutChange;
+        img.onerror = () => { btn.remove(); pruneWrap(); };
+        btn.onclick = () => openImageZoom(m.src, m.alt, item);
+        btn.appendChild(img);
+        wrap.appendChild(btn);
+      }
+    });
+    return wrap.children.length ? wrap : null;
+  }
+
   function populateDetailBody(body, item, isInspector) {
     const p = item.payload || {};
     const isDesign = item.channel === "design";
@@ -1836,10 +2117,12 @@ kbd{
       const markEngage = tool => sendInteract(item, tool);
       const built = DS.createStage(item, {
         thumbnail: false,
+        fitCard: !isInspector,
         onExpand: () => openZoom(item),
         onEngage: markEngage,
         onIframe: ifr => { item._iframe = ifr; },
       });
+      if (!isInspector) item._stagePostKnobs = built.postKnobs;
       stage.appendChild(built.el);
       body.appendChild(stage);
 
@@ -1847,11 +2130,15 @@ kbd{
         const sum = document.createElement("p");
         sum.className = "card-summary";
         sum.textContent = DS.cleanSummary(item.summary, item.title);
-        sum.title = "点击展开或收起说明";
+        sum.title = isInspector ? "点击展开或收起说明" : "点击查看完整说明与拆解";
         sum.tabIndex = 0;
         sum.setAttribute("role", "button");
         sum.setAttribute("aria-expanded", "false");
         const toggleSum = () => {
+          if (!isInspector) {
+            openItemDetailSheet(item, "expand_summary");
+            return;
+          }
           const on = sum.classList.toggle("expanded");
           sum.setAttribute("aria-expanded", on ? "true" : "false");
           if (on) sendInteract(item, "expand_summary");
@@ -1871,14 +2158,12 @@ kbd{
           sec.innerHTML = `<div class="detail-label">拆解笔记</div><div style="font-size:13.2px;line-height:1.58;display:grid;gap:5px">${p.how ? `<div><strong>怎么玩：</strong>${esc(p.how)}</div>` : ""}${p.fresh ? `<div><strong>新鲜点：</strong>${esc(p.fresh)}</div>` : ""}</div>`;
           body.appendChild(sec);
         } else {
-          const fold = document.createElement("details");
-          fold.className = "card-why-fold";
-          fold.innerHTML = `<summary><span>${esc(p.fresh || p.how)}</span>${DS.icon("chevronDown", 14)}</summary><div class="why-detail">${p.how ? `<div><b>怎么玩：</b>${esc(p.how)}</div>` : ""}${p.fresh ? `<div><b>新鲜点：</b>${esc(p.fresh)}</div>` : ""}</div>`;
-          fold.addEventListener("toggle", () => {
-            if (fold.open) sendInteract(item, "expand_note");
-            triggerOverflowRefresh();
-          });
-          body.appendChild(fold);
+          const noteBtn = document.createElement("button");
+          noteBtn.type = "button";
+          noteBtn.className = "card-why-btn";
+          noteBtn.innerHTML = `<span>${esc(p.fresh || p.how)}</span>${DS.icon("chevronDown", 14)}`;
+          noteBtn.onclick = () => openItemDetailSheet(item, "expand_note");
+          body.appendChild(noteBtn);
         }
       }
 
@@ -1891,60 +2176,25 @@ kbd{
         kb.type = "button";
         kb.className = "mini-btn";
         kb.innerHTML = `${DS.icon("sliders", 14)} 调参`;
-        knobsPanel = document.createElement("div");
-        knobsPanel.className = "knobs-panel";
-        knobsPanel.style.display = "none";
-        const curVars = {};
-        validKnobs.forEach(k => {
-          curVars[k.var] = k.value + k.unit;
-          const lb = document.createElement("label");
-          const hd = document.createElement("strong");
-          const valSpan = document.createElement("span");
-          valSpan.textContent = curVars[k.var];
-          hd.append(document.createTextNode(k.label), valSpan);
-          const inp = document.createElement(k.type === "select" ? "select" : "input");
-          if (k.type === "select") {
-            k.options.forEach(o => {
-              const op = document.createElement("option");
-              op.value = o;
-              op.textContent = o;
-              if (String(o) === String(k.value)) op.selected = true;
-              inp.appendChild(op);
-            });
-          } else {
-            inp.type = k.type;
-            if (k.type === "range") { inp.min = k.min; inp.max = k.max; inp.step = k.step; }
-            inp.value = k.value;
-          }
-          inp.oninput = () => {
-            markEngage("knob");
-            curVars[k.var] = inp.value + k.unit;
-            valSpan.textContent = curVars[k.var];
-            built.postKnobs(curVars);
+        if (isInspector) {
+          const builtKnobs = buildKnobsPanel(item, validKnobs, vars => built.postKnobs(vars));
+          knobsPanel = builtKnobs.panel;
+          knobsPanel.style.display = "none";
+          kb.onclick = () => {
+            knobsPanel.style.display = knobsPanel.style.display === "none" ? "grid" : "none";
+            triggerOverflowRefresh();
           };
-          lb.append(hd, inp);
-          knobsPanel.appendChild(lb);
-        });
-        kb.onclick = () => {
-          knobsPanel.style.display = knobsPanel.style.display === "none" ? "grid" : "none";
-          triggerOverflowRefresh();
-        };
+        } else {
+          // 手机端点击调参直接进入放大检视 + 底部实时调参台，绝不撑爆卡片高度
+          kb.onclick = () => {
+            sendInteract(item, "expand");
+            openZoom(item, { showKnobs: true });
+          };
+        }
         dtools.appendChild(kb);
       }
-      if (p.code || (Array.isArray(p.palette) && p.palette.length) || (Array.isArray(p.type_scale) && p.type_scale.length)) {
-        const cb = document.createElement("button");
-        cb.type = "button";
-        cb.className = "mini-btn pri";
-        cb.innerHTML = `${DS.icon("copy", 13)} 复制给 AI`;
-        cb.onclick = async () => {
-          markEngage("copy_ai");
-          try {
-            await navigator.clipboard.writeText(DS.buildAiPrompt(item));
-            cb.innerHTML = `${DS.icon("check", 13)} 已复制`;
-            setTimeout(() => { cb.innerHTML = `${DS.icon("copy", 13)} 复制给 AI`; }, 1500);
-          } catch (_) {}
-        };
-        dtools.appendChild(cb);
+      if (hasCopyAiData(item)) {
+        dtools.appendChild(makeCopyAiBtn(item));
       }
       if (dtools.children.length) body.appendChild(dtools);
       if (knobsPanel) body.appendChild(knobsPanel);
@@ -1956,53 +2206,8 @@ kbd{
         body.appendChild(sum);
       }
 
-      const mediaItems = extractNewsMedia(item);
-      if (mediaItems.length) {
-        const wrap = document.createElement("div");
-        wrap.className = "news-media" + (mediaItems.length > 1 ? " is-multi" : "");
-        const pruneWrap = () => {
-          if (!wrap.children.length) wrap.remove();
-          else wrap.classList.toggle("is-multi", wrap.children.length > 1);
-          triggerOverflowRefresh();
-        };
-        mediaItems.forEach(m => {
-          if (m.isVideo) {
-            const vid = document.createElement("video");
-            vid.className = "news-media-video";
-            vid.dataset.src = m.src;
-            vid.src = m.src;
-            vid.controls = true;
-            vid.playsInline = true;
-            vid.muted = true;
-            vid.preload = "metadata";
-            if (m.poster) vid.poster = m.poster;
-            vid.onloadedmetadata = triggerOverflowRefresh;
-            vid.onerror = () => {
-              if (!vid.getAttribute("src")) return;
-              vid.remove();
-              pruneWrap();
-            };
-            wrap.appendChild(vid);
-          } else {
-            const btn = document.createElement("button");
-            btn.type = "button";
-            btn.className = "news-media-item";
-            btn.setAttribute("aria-label", "放大查看附图");
-            const img = document.createElement("img");
-            img.src = m.src;
-            img.alt = m.alt;
-            img.loading = "lazy";
-            img.decoding = "async";
-            img.referrerPolicy = "no-referrer";
-            img.onload = triggerOverflowRefresh;
-            img.onerror = () => { btn.remove(); pruneWrap(); };
-            btn.onclick = () => openImageZoom(m.src, m.alt, item);
-            btn.appendChild(img);
-            wrap.appendChild(btn);
-          }
-        });
-        if (wrap.children.length) body.appendChild(wrap);
-      }
+      const mediaEl = renderNewsMediaEl(extractNewsMedia(item), item, triggerOverflowRefresh);
+      if (mediaEl) body.appendChild(mediaEl);
 
       const quote = typeof p.quote === "string" ? p.quote.trim() : "";
       if (quote) {
@@ -2085,7 +2290,7 @@ kbd{
     head.innerHTML = renderMetaHtml(item, { compact: true }) +
       `<span class="slide-count" data-slide-idx="${idx}">${idx + 1}/${loadedItems.length}</span>`;
 
-    const { wrap: bodyWrap, body } = createBodyWrap("card-body");
+    const { wrap: bodyWrap, body } = createBodyWrap("card-body", { item });
     populateDetailBody(body, item, false);
 
     const foot = document.createElement("div");
@@ -2902,16 +3107,28 @@ kbd{
     if (next) scrollSlideToCenter(next, "smooth");
   }
 
+  function cleanupSheetScrollMonitor() {
+    if (typeof activeSheetScrollCleanup === "function") {
+      activeSheetScrollCleanup();
+      activeSheetScrollCleanup = null;
+    }
+  }
+
   function openSheet(title, buildFn, extraHtml = "") {
+    cleanupSheetScrollMonitor();
+    releaseContainerMedia(sheetBody, null, false);
     lastFocusBeforeSheet = document.activeElement instanceof HTMLElement ? document.activeElement : null;
     sheetTitle.textContent = title;
     if (sheetExtra) sheetExtra.innerHTML = extraHtml;
     sheetBody.innerHTML = "";
     buildFn(sheetBody);
+    sheetBody.scrollTop = 0;
     sheetMask.classList.add("open");
     if (sheetClose) sheetClose.focus({ preventScroll: true });
   }
   function closeSheet() {
+    cleanupSheetScrollMonitor();
+    releaseContainerMedia(sheetBody, null, false);
     sheetMask.classList.remove("open");
     if (lastFocusBeforeSheet && lastFocusBeforeSheet.isConnected) {
       lastFocusBeforeSheet.focus({ preventScroll: true });
@@ -2920,6 +3137,172 @@ kbd{
   }
   if (sheetClose) sheetClose.onclick = closeSheet;
   sheetMask.onclick = e => { if (e.target === sheetMask) closeSheet(); };
+
+  function openItemDetailSheet(item, triggerTool = "expand_summary") {
+    if (!item) return;
+    sendInteract(item, triggerTool);
+    const p = item.payload || {};
+    const isDesign = item.channel === "design";
+    const heading = isDesign ? "设计拆解" : (item.channel === "blog" ? "精选博客" : "完整内容");
+
+    openSheet(heading, box => {
+      const root = document.createElement("div");
+      root.className = "sheet-detail";
+      root.innerHTML = renderMetaHtml(item, { compact: false });
+
+      const titleEl = document.createElement("h4");
+      titleEl.className = "sheet-detail-title";
+      titleEl.textContent = item.title || "";
+      root.appendChild(titleEl);
+
+      if (item.summary) {
+        const sum = document.createElement("p");
+        sum.className = "card-summary";
+        sum.textContent = isDesign && DS ? DS.cleanSummary(item.summary, item.title) : item.summary;
+        root.appendChild(sum);
+      }
+
+      if (isDesign) {
+        const notes = [];
+        if (p.how) notes.push(`<div><strong>怎么玩：</strong>${esc(p.how)}</div>`);
+        if (p.fresh) notes.push(`<div><strong>新鲜点：</strong>${esc(p.fresh)}</div>`);
+        if (p.design_principle) notes.push(`<div><strong>设计原理：</strong>${esc(p.design_principle)}</div>`);
+        if (p.adapt_notes) notes.push(`<div><strong>迁移建议：</strong>${esc(p.adapt_notes)}</div>`);
+        if (Array.isArray(p.params) && p.params.length) {
+          notes.push(`<div><strong>关键参数：</strong>${esc(p.params.join(" · "))}</div>`);
+        }
+        if (notes.length) {
+          const noteEl = document.createElement("div");
+          noteEl.className = "sheet-detail-note";
+          noteEl.innerHTML = notes.join("");
+          root.appendChild(noteEl);
+        }
+
+        const tools = document.createElement("div");
+        tools.className = "design-tools";
+        const validKnobs = DS ? DS.normalizeKnobs(p.knobs) : [];
+        if (DS && validKnobs.length && p.demo_html) {
+          const kb = document.createElement("button");
+          kb.type = "button";
+          kb.className = "mini-btn";
+          kb.innerHTML = `${DS.icon("sliders", 14)} 放大调参`;
+          kb.onclick = () => {
+            closeSheet();
+            sendInteract(item, "expand");
+            openZoom(item, { showKnobs: true });
+          };
+          tools.appendChild(kb);
+        }
+        if (DS && hasCopyAiData(item)) {
+          tools.appendChild(makeCopyAiBtn(item));
+        }
+        if (tools.children.length) root.appendChild(tools);
+      } else {
+        const mediaEl = renderNewsMediaEl(extractNewsMedia(item), item, null);
+        if (mediaEl) root.appendChild(mediaEl);
+
+        const quote = typeof p.quote === "string" ? p.quote.trim() : "";
+        if (quote) {
+          const sec = document.createElement("div");
+          sec.className = "detail-section";
+          sec.innerHTML = `<div class="detail-label">原文关键句</div><div class="quote-box">${esc(quote)}</div>`;
+          root.appendChild(sec);
+        }
+
+        const bullets = Array.isArray(p.bullets)
+          ? p.bullets.map(x => String(x ?? "").trim()).filter(Boolean).slice(0, 6)
+          : [];
+        if (bullets.length) {
+          const sec = document.createElement("div");
+          sec.className = "detail-section";
+          sec.innerHTML = `<div class="detail-label">核心要点</div><div class="quote-box"><ul>${bullets.map(b => `<li>${esc(b)}</li>`).join("")}</ul></div>`;
+          root.appendChild(sec);
+        }
+      }
+
+      const showTags = extractDisplayTags(item, 5);
+      const metrics = extractMetrics(item);
+      if (showTags.length || metrics.length) {
+        const metaFoot = document.createElement("div");
+        metaFoot.style.cssText = "display:flex;align-items:center;justify-content:space-between;gap:8px;flex-wrap:wrap";
+        if (showTags.length) {
+          const tg = document.createElement("div");
+          tg.className = "card-tags";
+          tg.innerHTML = showTags.map(t => `<span class="tag">${esc(t)}</span>`).join("");
+          metaFoot.appendChild(tg);
+        }
+        if (metrics.length) {
+          metaFoot.insertAdjacentHTML("beforeend", renderMetricsHtml(metrics, false));
+        }
+        root.appendChild(metaFoot);
+      }
+
+      const related = extractRelatedLinks(item);
+      if (related.length) {
+        const alsoEl = document.createElement("div");
+        alsoEl.className = "also-block";
+        alsoEl.innerHTML = `<span>延伸：</span>` +
+          related.slice(0, 5).map(a =>
+            `<a href="${esc(a.url)}" target="_blank" rel="noopener">${esc(a.text)}${a.host ? ` (${esc(a.host)})` : ""}</a>`
+          ).join('<span class="meta-sep">·</span>');
+        alsoEl.querySelectorAll("a").forEach(a => {
+          a.onclick = () => trackOutboundOpen(item, "also");
+        });
+        root.appendChild(alsoEl);
+      }
+
+      const foot = document.createElement("div");
+      foot.className = "sheet-detail-foot";
+      foot.dataset.itemId = item.item_id;
+      const grp = document.createElement("div");
+      grp.className = "act-group";
+      grp.append(
+        makeActBtn(item, "like", SVG.like, "喜欢", false),
+        makeActBtn(item, "dislike", SVG.dislike, "少推", false),
+        makeActBtn(item, "fav", SVG.fav, "收藏", false),
+        makeActBtn(item, "comment", SVG.comment, "短评", false),
+      );
+      foot.appendChild(grp);
+
+      const linkUrl = safeUrl(item.url);
+      if (linkUrl) {
+        const a = document.createElement("a");
+        a.className = "src-link";
+        a.href = linkUrl;
+        a.target = "_blank";
+        a.rel = "noopener";
+        a.innerHTML = `${isDesign ? "原站" : "查看原文"} ${SVG.ext}`;
+        a.onclick = () => trackOutboundOpen(item);
+        foot.appendChild(a);
+      }
+      root.appendChild(foot);
+      box.appendChild(root);
+    });
+
+    // 在独立抽屉内滚动长文时继续同步阅读深度信号，不依赖卡片内滚
+    if (sheetBody) {
+      let raf = 0;
+      const onSheetScroll = () => {
+        if (raf) return;
+        raf = requestAnimationFrame(() => {
+          raf = 0;
+          const overflow = sheetBody.scrollHeight - sheetBody.clientHeight;
+          if (overflow > 10) {
+            const depth = Math.max(0, Math.min(1, sheetBody.scrollTop / overflow));
+            if (depth > (item._maxScrollDepth || 0)) item._maxScrollDepth = depth;
+            if (depth >= 0.35) {
+              sendInteract(item, "card_scroll", { scroll_depth: Number((item._maxScrollDepth || depth).toFixed(3)) });
+            }
+          }
+        });
+      };
+      sheetBody.addEventListener("scroll", onSheetScroll, { passive: true });
+      activeSheetScrollCleanup = () => {
+        if (raf) cancelAnimationFrame(raf);
+        sheetBody.removeEventListener("scroll", onSheetScroll);
+      };
+    }
+  }
 
   function openCommentSheet(item, onSaved) {
     openSheet("写一句短评", box => {
