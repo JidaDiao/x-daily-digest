@@ -183,9 +183,10 @@
     return `<!doctype html><html><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
 <style>
 *{box-sizing:border-box}
-html,body{margin:0;width:100%;height:100%;font-family:-apple-system,BlinkMacSystemFont,"SF Pro Text","PingFang SC","Noto Sans SC",sans-serif;background:${bg};color:#151514;-webkit-font-smoothing:antialiased}
-body{min-height:100%;display:grid;place-items:center;padding:${pad};overflow:${ov}}${fitCardRule}
-.ds-scale-host{width:${designW ? designW + "px" : "100%"};max-width:${designW ? "none" : "100%"};display:grid;place-items:center;transform-origin:center center}
+html{margin:0;width:100%;height:100%;background:${bg}}
+body{margin:0;width:100%;min-height:100%;height:${isCompact ? "100%" : "auto"};display:flex;flex-direction:column;padding:${pad};overflow-x:hidden;overflow-y:${ov};font-family:-apple-system,BlinkMacSystemFont,"SF Pro Text","PingFang SC","Noto Sans SC",sans-serif;background:${bg};color:#151514;-webkit-font-smoothing:antialiased}${fitCardRule}
+.ds-stage-box{position:relative;flex:none;width:100%;margin:auto;display:flex;align-items:center;justify-content:center}
+.ds-scale-host{flex:none;width:${designW ? designW + "px" : "100%"};max-width:${designW ? "none" : "100%"};display:grid;place-items:center;transform-origin:top left}
 .mac-win{width:min(100%,420px);border-radius:14px;background:rgba(255,255,255,.94);border:1px solid rgba(0,0,0,.09);box-shadow:0 2px 6px rgba(0,0,0,.05),0 16px 36px -20px rgba(0,0,0,.28);overflow:hidden}
 .mac-bar{height:30px;padding:0 12px;display:flex;align-items:center;gap:6px;background:rgba(244,244,246,.92);border-bottom:1px solid rgba(0,0,0,.07);font-size:11.5px;color:#52525b}
 .mac-bar i{width:10px;height:10px;border-radius:999px;display:inline-block;background:#ff5f57}
@@ -194,29 +195,73 @@ body{min-height:100%;display:grid;place-items:center;padding:${pad};overflow:${o
 .mac-body{padding:14px}
 .replay{position:fixed;right:10px;bottom:10px;z-index:20;border:1px solid rgba(24,23,21,.16);background:rgba(255,255,255,.88);color:#181715;border-radius:999px;padding:6px 12px;font:500 12px/1 inherit;cursor:pointer;-webkit-backdrop-filter:blur(8px);backdrop-filter:blur(8px)}
 @media (prefers-reduced-motion:reduce){*{animation-duration:.01ms!important;transition-duration:.01ms!important}}
-</style></head><body><div class="ds-scale-host" id="ds-host">${inner}</div>
+</style></head><body><div class="ds-stage-box" id="ds-box"><div class="ds-scale-host" id="ds-host">${inner}</div></div>
 <script>
 const ITEM_ID=${itemIdJson};
 const DESIGN_W=${designW};
 const FIXED_SCALE=${fixedScale};
 const FIT_BOUNDS=${isCompact ? "true" : "false"};
+let fitting=false;
 function fitHost(){
-  const host=document.getElementById("ds-host");
-  if(!host)return;
-  host.style.transform="";
-  const pad=${isFull ? 0 : (isCompact ? 20 : 28)};
-  const aw=Math.max(120,window.innerWidth-pad);
-  const ah=Math.max(120,window.innerHeight-pad);
-  let sc=FIXED_SCALE||1;
-  if(DESIGN_W&&aw<DESIGN_W)sc=Math.min(sc,aw/DESIGN_W);
-  if(FIT_BOUNDS){
+  if(fitting)return;
+  fitting=true;
+  try{
+    const box=document.getElementById("ds-box");
+    const host=document.getElementById("ds-host");
+    if(!box||!host)return;
+    box.style.width="";
+    box.style.height="";
+    host.style.position="";
+    host.style.left="";
+    host.style.top="";
+    host.style.width="";
+    host.style.maxWidth="";
+    host.style.transform="";
+    const pad=${isFull ? 0 : (isCompact ? 20 : 28)};
+    const vw=document.documentElement.clientWidth||window.innerWidth;
+    const vh=document.documentElement.clientHeight||window.innerHeight;
+    if(vw<1||vh<1)return;
+    const aw=Math.max(120,vw-pad);
+    const ah=Math.max(120,vh-pad);
     const r=host.getBoundingClientRect();
-    if(r.width>aw||r.height>ah)sc=Math.min(sc,aw/Math.max(r.width,1),ah/Math.max(r.height,1));
+    const baseW=DESIGN_W||r.width;
+    let cw=0;
+    for(const el of host.children||[]){
+      if(!el||typeof el.getBoundingClientRect!=="function")continue;
+      if(typeof getComputedStyle==="function"&&getComputedStyle(el).position==="fixed")continue;
+      const cr=el.getBoundingClientRect();
+      if(cr.width>cw)cw=cr.width;
+    }
+    const childW=cw>baseW+0.05?Math.ceil(cw):0;
+    const sw=host.scrollWidth>Math.ceil(baseW)?host.scrollWidth:0;
+    const nw=Math.max(1,baseW,sw,childW);
+    const nh=Math.max(1,Math.max(r.height,host.scrollHeight));
+    let sc=FIXED_SCALE||1;
+    if(nw>aw)sc=Math.min(sc,aw/nw);
+    if(FIT_BOUNDS&&nh>ah)sc=Math.min(sc,ah/nh);
+    if(sc<0.995){
+      box.style.width=(nw*sc).toFixed(2)+"px";
+      box.style.height=(nh*sc).toFixed(2)+"px";
+      host.style.position="absolute";
+      host.style.left="0";
+      host.style.top="0";
+      host.style.width=nw+"px";
+      host.style.maxWidth="none";
+      host.style.transform="scale("+sc.toFixed(4)+")";
+    }else if(baseW>0&&nw>baseW+0.5){
+      host.style.width=nw+"px";
+      host.style.maxWidth="none";
+    }
+  }finally{
+    fitting=false;
   }
-  if(sc<0.99)host.style.transform="scale("+sc.toFixed(3)+")";
 }
 if(typeof ResizeObserver!=="undefined")new ResizeObserver(fitHost).observe(document.documentElement);
-window.addEventListener("load",fitHost);setTimeout(fitHost,40);
+window.addEventListener("resize",fitHost);
+window.addEventListener("load",fitHost);
+if(document.fonts&&document.fonts.ready)document.fonts.ready.then(fitHost);
+if(typeof requestAnimationFrame==="function")requestAnimationFrame(fitHost);
+setTimeout(fitHost,40);
 document.addEventListener("pointerdown",()=>{try{parent.postMessage({type:"engaged",id:ITEM_ID},"*")}catch(_){}},{passive:true});
 window.addEventListener("message",e=>{
   if(e.source!==window.parent)return;
@@ -226,6 +271,7 @@ window.addEventListener("message",e=>{
     if(/^--[a-zA-Z0-9_-]+$/.test(k))r.style.setProperty(k,String(v));
   });
   r.dispatchEvent(new CustomEvent("knob",{bubbles:true}));
+  requestAnimationFrame(fitHost);
 });
 document.querySelectorAll(".replay").forEach(b=>b.addEventListener("click",()=>{
   const r=document.querySelector("[data-replay]")||document.body;
