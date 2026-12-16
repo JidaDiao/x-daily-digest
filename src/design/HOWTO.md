@@ -1,25 +1,35 @@
-> **硬规则 v5（2026-12-12 起生效；`< 2026-12-12` 沿用旧规则）**
-> 1. 每期固定 **10 条**，`Web` / `macOS` / `App` 配额自由，**至少覆盖 5 个不同 `category`**（8 大类：`motion` / `interaction` / `card` / `color_surface` / `typography` / `layout` / `navigation` / `component`），单 `category ≤ 3` 条（见 `sources.yaml` & `tools/fetch_pool.py`）。
-> 2. 每条写 `focus`：`交互` / `界面` / `兼具`（兼具 ≤ 2 条），**交互 ≥ 4、界面 ≥ 3**。
-> 3. 每天至少 6 条 `hybrid`（原图对照与复刻）或 `demo`（复刻、色板或字阶）。App 保留原图原视频。Web/macOS 的复杂 WebGL、3D 或重视频可用 `media`。
+> **v5 早晚批构建规范**
+> 1. 早晚各 6–8 条，目标各 7 条，允许 5–8 条。Web / macOS / App 比例自由。每批至少 4 类、单类 ≤2，全天至少 5 类、单类 ≤3。类别见 `sources.yaml`。
+> 2. 每批交互 ≥2、界面 ≥2、兼具 ≤2，兼具同时计入前两项。无批次构建保留原日期校验，v5 旧模式 10 条、交互 ≥4、界面 ≥3。
+> 3. 每批至少 4 条 `hybrid`（原图对照与复刻）或 `demo`（复刻、色板或字阶）。App 保留原图原视频。Web/macOS 的复杂 WebGL、3D 或重视频可用 `media`。
 > 4. 有 `demo_html` 就附独立 `<style>`、实际联动的 `knobs` 和可运行的 `<!--code-->`。HTML ≥ 320 字符，关键代码至少 4 行不同的有效代码且合计 ≥ 40 字符。
 > 5. 构建、验真并严格入库后执行 P2 补标。参见[选题规范](../../docs/design-inspiration.md)和[双模型协议](../../docs/dual-llm-protocol.md)。
 
-## 每日流程
+## 每批流程
 
-以下命令在 `src/design/` 运行。先用 `python3 tools/stage.py DATE next` 查看阶段，完成后用 `python3 tools/stage.py DATE done 阶段 备注` 记录进度。
+以下命令在 `src/design/` 运行。先按上海日期和批次选择工作目录。晚批设置 `BATCH=pm`，保留早批目录。每次恢复从当前批次的 `state.json` 读取阶段。
+
+```bash
+DATE=$(TZ=Asia/Shanghai date +%F)
+BATCH=am
+DIR="stage/$DATE-$BATCH"
+mkdir -p "$DIR/blocks"
+python3 tools/stage.py "$DATE" --batch "$BATCH" next
+```
+
+完成每个阶段后用 `python3 tools/stage.py "$DATE" --batch "$BATCH" done 阶段 备注` 记录进度。
 
 | 阶段 | 操作与检查 |
 | --- | --- |
-| pick | `python3 tools/fetch_pool.py --date DATE --prefs-db "$PREFS_DB"`。按 `source_quotas` 核对近 7 天余量和日上限。保留近 21 天未出场的 3 个探索位，每组 ≤ 3 条。 |
+| pick | `python3 tools/fetch_pool.py --date "$DATE" --batch "$BATCH" --target 7 --prefs-db "$PREFS_DB"`。按 `source_quotas` 核对近 7 天用量，每批保留 2 个探索位，优先近 21 天未出现的站点，每组 ≤3 条。晚批补足当天欠缺的类别。 |
 | assets | `directory` 必须进入具体组件或作品子页。记录子页 URL，按下文截取局部证据。入口、筛选列表或登录页只能用来找作品。取样失败换备选并复核配额。 |
 | webdemo | P0 必跑 `prompts/grok-blueprint.md`，提交 `spec` 再编码。按 `craft-demo.md` 制作，验真后按 `visual-critic.md` 评审，修订稿必须复验。 |
-| build | 按下文补齐每条的分析字段，运行 `python3 build.py DATE --export-feed /tmp/design-feed.json --check`。 |
+| build | 按下文补齐每条的分析字段，运行 `python3 build.py "$DATE" --batch "$BATCH" --blocks "$DIR/blocks" --export-feed "$DIR/feed.json" --check`。 |
 | check | 检查 390 和 360 像素视口、回放、参数联动和所有替代轨道。核对验真分数与硬缺陷。 |
 | publish | 在导出的 JSON 顶层填 `"strict_design": true`，提交 `POST /api/feed/ingest`。检查 `filtered`、`reasons` 和 `warnings`，拒收项修复后用同一 ID 重试。 |
 | deliver | 执行 P2 补标。用 `prompts/enrich-review.md` 每批复核 5–10 条，按实际 `element_id` 向 `POST /api/design/elements/enrich` 提交迁移建议、检索问句和 1–4 个 `atoms`。记录待返工与降级补审项，后台静默完成。 |
 
-Grok 蓝图、批审和视觉评审每次等待 **180s**，生成 **210s**。熔断或超时要上报，Muse 仍须按蓝图模板完成取样分析与验真，记录 `needs_grok_backfill`。有对照图时也允许已验真的单模型复刻（`hard_pass=true` 且最终分 ≥ 75）默认展示 `demo`。双模型验真线为 78。
+Grok 每日默认预算 40，最后 8 次留给 P0。按批次和阶段打包，分作品记录回执，每批最多 1 项双盲复刻。蓝图、批审和视觉评审每次等待 **180s**，生成 **210s**。熔断或超时要上报，Muse 仍须按蓝图模板完成取样分析与验真，记录 `needs_grok_backfill`。有对照图时也允许已验真的单模型复刻（`hard_pass=true` 且最终分 ≥ 75）默认展示 `demo`。双模型验真线为 78。
 
 ## 局部取样和对比
 
@@ -35,14 +45,14 @@ python3 tools/render_diff.py --demo-html "src/$KEY/cand.html" --out-dir "src/$KE
 ```
 design/
   template.html        外壳：灰阶极简、sticky 目录、重播/进视口播放、反馈脚本（可选 data-layout）
-  build.py             python3 build.py <date> → <date>.html
+  build.py             python3 build.py <date> --batch am → <date>-am.html
   layouts.md           可选多版式工具箱（非每日硬规则；界面大改归叼报）
-  blocks/NN-<key>.html 每个设计一块（按文件名排序）
+  stage/<date>-<batch>/  state.json、feed.json 和 blocks/NN-<key>.html（按文件名排序）
   thumbs/<key>.webp    小尺寸对照图（≤360px 宽，几 KB）
   src/<key>/           抓取的 index.html / all.css / shot.png（原始资料，不发布）
-  design-feedback.js   自动反馈脚本（和页面一起放在 gh-pages 的 design/ 下）
+  design-feedback.js   兼容历史页面的反馈脚本
 ```
-每天开始前，把昨天的 blocks 移到 `blocks/_archive/<date>/`，或直接删除。
+不同批次不得共用 blocks 目录。`design-history.json` 只替换同日同批，保留 120 批。过去 30 天和当日其他批次的独立站、工具站、具体作品、元素和 key 都不可重复。目录站可选不同作品，7 天默认 3 条、高分上限 6 条，普通站每日 1 条，高分且配置允许的目录每日最多 3 条。
 
 ## block 文件格式
 ```html
@@ -77,10 +87,10 @@ design/
 - 点击区不小于 36–44px；正文 ≥15px，demo 内小字 ≥11px。
 - hover 效果都要有点击或自动播放的替代，滑动手势用 pointer 事件，并设置 `touch-action`。
 - `prefers-reduced-motion`：外壳已全局把动画缩到 0.01ms；JS 动画需要自己判断 `matchMedia`。
-- 页面里不能出现 `&amp;`、`&lt;` 等 HTML 实体（build.py 会检查），因为 GitHub 连接器会把它们还原。
+- 页面里不能出现 `&amp;`、`&lt;` 等 HTML 实体（build.py 会检查），以保持旧渲染器兼容。
 
 ## 自查（playwright + 系统 Chrome）
-一键：`python3 build.py <date> --check`（或 `timeout -k 5 120 python3 tools/check.py <date>.html`），检查 390/360 不横向溢出、无 pageerror、视频属性，长图在 /tmp/design-check-<w>.png。
+一键：按上表执行带 `--check` 的构建命令（或 `python3 tools/check.py "$DATE-$BATCH.html"`），检查 390/360 不横向溢出、无 pageerror、视频属性，长图在 /tmp/design-check-<w>.png。
 `pip install --break-system-packages playwright`，然后：
 ```python
 b = await p.chromium.launch(executable_path='/usr/bin/google-chrome', args=['--no-sandbox'])
@@ -91,23 +101,15 @@ pg = await b.new_page(viewport={'width':390,'height':844}, has_touch=True)
 - 交互检查：用 tap 走一遍每个可交互复刻的流程，同时收集 `pageerror`。
 - 坑：`background-clip:text` 要直接放在被 clip-path 动画的元素上，放在父元素上擦除不会生效。
 
-## 发布
-1. 用 `user-GitHub-xai` 的 `get_file_contents`（ref=gh-pages）拿 sha，再用 `create_or_update_file`，`content` 写成 `"$file:/abs/path/<date>.html"`。
-2. 等约 1 分钟，用 `curl https://jidadiao.github.io/x-daily-digest/design/<date>.html?t=$RANDOM | cmp - <date>.html` 确认和本地一致。
-3. 新增的站同步写进 `/workspace/inspo/recommended.md`，避免以后重复推荐。
+## 入库与重试
 
+使用本批 `feed.json`，核对 `payload.batch` 与 `design:DATE:key` 后严格入库。重试沿用原 ID，按响应核对已插入、更新和拒收数量。默认生成的 HTML 只用于本地检查。停用 `gh-pages` 静态日报，禁止改动历史页面的 `data-sig-id`。
 
-## ★ 今日拼接 + Web demo 增强（用户 2026-11-01 确认，2026-11-02 起）
+## 预览与复用
 
-借鉴 design.lthero.com / Folio 向，**不要照搬品牌**。
+可在当前批次 blocks 目录下提供 `_collage.json`，展示收藏元素的组合，包含 `stance`、`why`、`bg`、`fg`、`bits[]`、`tags` 和 `note`。布局示例见 `layouts.md`。门户主骨架保持稳定，每周一更换一次主题。
 
-### 1) 今日拼接
-每期顶部一块「当日设计立场 + 收藏/自创元素的拼接展示」，不是堆卡片。
-- 写 `blocks/_collage.json`（示例见 `blocks/_collage.example.json`）。字段：`stance`（一句话立场）、`why`、`bg`/`fg`、`bits[]`（title/source/kind=favorite|own/rotate/note）、`tags`、`note`。
-- 元素优先来自 `design-tokens.json` 里 status=favorite；自创 ≤2。视觉上拼在一起（旋转、重叠感），别排成列表。
-- 仍可参考叼报版式原型 v2 的气质（有立场、不堆砌）。**版式/信息架构每天换**：见下方「★ 版式/信息架构每天换」与 `layouts.md`（2026-11-04 起硬规则）。
-
-### 2) Web demo：可重播 / 可调参 / 可复制
+### Web demo：可重播 / 可调参 / 可复制
 - **重播**：demo 根加 `data-replay`，动画挂在 `.play`；放 `<button class="replay">`（已有外壳逻辑）。
 - **可调参**：在 meta 写 `knobs` 数组，例如：
   `"knobs":[{"var":"--dur","label":"时长 ms","type":"range","min":200,"max":900,"step":50,"value":420,"unit":"ms"},{"var":"--accent","label":"强调色","type":"color","value":"#0b7ed0"}]`
@@ -117,12 +119,5 @@ pg = await b.new_page(viewport={'width':390,'height':844}, has_touch=True)
 
 App 仍用 Mobbin 原图/原视频，不复刻，不要求 knobs/code。
 
-## ★ 设计页 vs 叼报（用户 2026-11-03 更正）
-
-- **设计灵感页**：每天根据反馈优化**选题/内容与拼接**；界面壳**不必**每天换。`layouts.md` 多版式仅可选。
-- **叼报资讯页**：才是每天用收藏元素拼出不同整体风格 / 动画 / UI / UX / 卡片图表的地方（见 `/workspace/digests/web/DAILY.md` 版式原型 v2）。
-- 仍可参考叼报气质做「今日拼接」，但不强制设计页 layout 轮换或五维换档。
-
-
 ## ★ 每期必带好看的卡片（用户 2026-11-02）
-不要只推动画/交互。每期 10 条里至少 1 条以**卡片、图标、标签的样式和长相**为主（界面类）：圆角、描边、阴影层级、材质、印章/贴纸/盒卡等。Lthero 专场优先推视觉向（steam-case、repo-tab、polaroid、stamp、tape、sticker）；普通池和 App 也要刻意挑好看的卡面。在选题记录中注明本期卡片条。
+不要只推动画/交互。每天至少 1 条以**卡片、图标、标签的样式和长相**为主（界面类）：圆角、描边、阴影层级、材质、印章/贴纸/盒卡等。Lthero 专场优先推视觉向（steam-case、repo-tab、polaroid、stamp、tape、sticker）；普通池和 App 也要刻意挑好看的卡面。在选题记录中注明本期卡片条。

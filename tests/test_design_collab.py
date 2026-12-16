@@ -5,6 +5,7 @@ from __future__ import annotations
 import datetime
 import io
 import json
+import os
 from pathlib import Path
 import shutil
 import sys
@@ -116,9 +117,25 @@ class DesignCollabTests(unittest.TestCase):
         self.assertEqual(st_q["state"], "open")
         self.assertEqual(st_q["cooldown_until"], "2026-12-12T16:00:00Z")
 
+    def test_budget_upgrade_and_batch_job_identity(self):
+        self.assertEqual(dc.P0_RESERVED_CALLS, 8)
+        self.assertEqual(dc.DEFAULT_DAILY_BUDGET, int(os.getenv("DAILY_GROK_BUDGET") or 40))
+        dc.report_provider_outcome(self.c, "grok", action="configure", daily_budget=25, now_utc=self.t0)
+        with mock.patch.dict(os.environ, DAILY_GROK_BUDGET="25"):
+            self.assertEqual(dc.provider_status(self.c, now_utc=self.t0)["daily_budget"], 25)
+        with mock.patch.dict(os.environ, DAILY_GROK_BUDGET="40"), mock.patch.object(dc, "DEFAULT_DAILY_BUDGET", 40):
+            self.assertEqual(dc.provider_status(self.c, now_utc=self.t0)["daily_budget"], 40)
+            self.assertEqual(self.c.execute("SELECT daily_budget FROM collab_provider_state").fetchone()[0], 25)
+            dc.report_provider_outcome(self.c, "grok", ok=True, now_utc=self.t0)
+            self.assertEqual(self.c.execute("SELECT daily_budget FROM collab_provider_state").fetchone()[0], 40)
+        for target in ["2026-12-16-am", "2026-12-16-pm", "2026-12-16T12", "2026-12-16T12"]:
+            job = dc.create_or_update_job(self.c, {"task_type": "news_review", "target_id": target}, now_utc=self.t0)
+            self.assertEqual(job["job_id"], "news_review:" + target)
+        self.assertEqual(self.c.execute("SELECT count(*) FROM design_collab_jobs").fetchone()[0], 3)
+
     def test_p0_budget_reservation_and_degrade_routing(self):
-        dc.report_provider_outcome(self.c, "grok", action="configure", daily_budget=6, now_utc=self.t0)
-        dc.report_provider_outcome(self.c, "grok", ok=True, now_utc=self.t0)  # 剩 5 次（恰好 P0 保留线）
+        dc.report_provider_outcome(self.c, "grok", action="configure", daily_budget=9, now_utc=self.t0)
+        dc.report_provider_outcome(self.c, "grok", ok=True, now_utc=self.t0)  # 剩 8 次（恰好 P0 保留线）
 
         j_p3 = dc.create_or_update_job(self.c, {"task_type": "news_review", "target_id": "2026-12-12"}, now_utc=self.t0)
         self.assertEqual(j_p3["strategy"], "muse_only")
@@ -289,8 +306,8 @@ class DesignCollabTests(unittest.TestCase):
             self.assertEqual(pq["provider"]["state"], "open")
 
     def test_half_open_single_probe_budget_and_invalid_output_reopen(self):
-        # P1 在剩余 == 5 时也应被 P0 保留线降级
-        dc.report_provider_outcome(self.c, "grok", action="configure", daily_budget=6, now_utc=self.t0)
+        # P1 在剩余 == 8 时也应被 P0 保留线降级
+        dc.report_provider_outcome(self.c, "grok", action="configure", daily_budget=9, now_utc=self.t0)
         dc.report_provider_outcome(self.c, "grok", ok=True, now_utc=self.t0)
         j_p1 = dc.create_or_update_job(self.c, {"task_type": "weekly_theme", "target_id": "2026-W52", "priority": 1}, now_utc=self.t0)
         self.assertEqual(j_p1["strategy"], "muse_only")

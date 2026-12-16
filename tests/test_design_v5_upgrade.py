@@ -374,11 +374,11 @@ class DesignV5UpgradeTests(unittest.TestCase):
         finally:
             shutil.rmtree(asset_dir, ignore_errors=True)
 
-        # fetch_pool 欠账品类排前并产出 10 条建议槽位
+        # fetch_pool 欠账品类排前并产出 14 条全天建议槽位
         hp = self.tmp / "fp-hist.json"
         hp.write_text(json.dumps({"entries": [{"date": "2026-12-11", "sites": ["godly.website"], "categories": ["motion"] * 6 + ["interaction"] * 4}]}), encoding="utf-8")
         rec = fetch_pool.recommend_candidates("2026-12-12", history_path=hp)
-        self.assertEqual(len(rec["suggested_slots"]), 10)
+        self.assertEqual(len(rec["suggested_slots"]), 14)
         self.assertGreaterEqual(len({s["category"] for s in rec["suggested_slots"]}), 6)
         self.assertNotIn("motion", rec["underrepresented_categories"][:5])
         self.assertTrue(any(s["collab_strategy"] == "dual_bakeoff" for s in rec["suggested_slots"]))

@@ -1,31 +1,37 @@
 # DiaoDaily 设计灵感 v5 · 多维度灵感池配置
 # 规则（2026-12-12 起）：
-# - 每日固定 10 条（Web / macOS / App 比例自由），至少覆盖 5 个不同 category，单 category ≤ 3 条；
+# - 早晚两批目标各 7 条（允许 5–8），每批 ≥4 类、单类 ≤2 条，全天 ≥5 类、单类 ≤3 条；
 # - 8 大标准分类：motion / interaction / card / color_surface / typography / layout / navigation / component；
 # - 聚焦单元素复刻：capture_mode 支持 media（高清截图/短录屏）、hybrid（实拍 + 高保真双模型复刻）、demo（纯交互/token 舞台）；
 # - direct/tool 按站点冷却，directory 仅作发现入口，必须进入具体组件或作品子页，禁止把列表当推荐目标。
 
 cooldown_days: 30
-daily_target: 10
+daily_target: 14
+batch_target: 7
+batch_min: 5
+batch_max: 8
 
 source_quota:
   window_days: 7                 # 含目标日在内的自然日
   direct_weekly: 1
-  directory_weekly: 2
-  max_weekly: 4
+  directory_weekly: 3
+  max_weekly: 6
   daily: 1
-  favorite_daily: 2              # 仅限明确允许且偏好分 ≥ 1.8 的目录
+  favorite_daily: 3              # 仅限明确允许且偏好分 ≥ 1.8 的目录
   max_per_group: 3
-  exploration_slots: 3
+  exploration_slots: 2
   exploration_days: 21
-  min_reproductions: 6
+  min_reproductions: 4
   blacklist: []                  # 站名、slug 或域名
 
 category_quota:
   min_distinct: 5
+  batch_min_distinct: 4
   max_per_category: 3
+  batch_max_per_category: 2
   window_days: 7
   bakeoff_per_day: 2
+  bakeoff_per_batch: 1
 
 subtopics:
   - data_viz
@@ -40,7 +46,7 @@ sources:
     url: https://mobbin.com
     ui_elements_url: https://mobbin.com/browse/ios/ui-elements
     source_type: directory
-    favorite_daily: 2
+    favorite_daily: 3
     kind: Web
     categories: [component, navigation, card, interaction, layout]
     capture_mode: hybrid

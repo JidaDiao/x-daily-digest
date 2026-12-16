@@ -86,6 +86,57 @@ class ApiFeedIntegrationTests(unittest.TestCase):
         resp_body = b_bytes.decode("utf-8")
         return code, (json.loads(resp_body) if json_parse else resp_body), h_bytes.decode("latin1")
 
+    def test_long_session_and_peek(self):
+        origin = "https://daily.jidadiao.fun"
+        items = [{"item_id": f"x:{i}", "channel": "news", "title": str(i)} for i in range(7)]
+        prefs.ingest_feed_items(self.c, items)
+        self.c.execute("UPDATE feed_items SET ingested_at='2026-12-16T00:00:00Z'")
+        self.c.execute("UPDATE feed_items SET ingested_at='2026-12-16T02:00:00Z' WHERE item_id='x:6'")
+        self.c.execute("UPDATE feed_items SET status='archived' WHERE item_id='x:2'")
+        for i, action in [(3, "dislike"), (4, "rate"), (5, "read")]:
+            prefs.add_signal(self.c, {"source_type": "news", "action": action,
+                                      "value": 2, "item_id": f"x:{i}"})
+        # 验证即使未计曝光也会过滤差评。
+        self.c.execute("DELETE FROM user_impressions WHERE item_id IN ('x:3','x:4')")
+        self.c.commit()
+        exclude = [f"x:{i + 100}" for i in range(1199)] + ["x:1"]
+        code, feed, _ = self._req("POST", "/api/feed", {"exclude": exclude, "channel": "news"}, origin=origin)
+        self.assertEqual(code, 200)
+        self.assertEqual({x["item_id"] for x in feed["items"]}, {"x:0", "x:6"})
+        for method, query, body in [("GET", "?exclude=x:1&channel=news", None),
+                                    ("POST", "", {"exclude": exclude, "channel": "news"})]:
+            code, result, headers = self._req(method, "/api/feed/peek" + query, body, origin=origin)
+            self.assertEqual(code, 200)
+            self.assertIn("Access-Control-Allow-Origin: " + origin, headers)
+            self.assertEqual(result, {"channel": "news", "unseen_count": 2,
+                                      "latest_ingested_at": "2026-12-16T02:00:00Z"})
+        for stamp, count in [("08:00", 1), ("10:00", 0)]:
+            code, result, _ = self._req("POST", "/api/feed/peek", {"since": f"2026-12-16T{stamp}:00+08:00"}, origin=origin)
+            self.assertEqual(result["unseen_count"], count)
+            if not count:
+                self.assertIsNone(result["latest_ingested_at"])
+        for i in (3, 4):
+            prefs.add_signal(self.c, {"item_id": f"x:{i}", "source_type": "news",
+                                      "action": "unvote", "meta": {"target": "all"}})
+        self.assertEqual(self._req("GET", "/api/feed/peek", origin=origin)[1]["unseen_count"], 5)
+
+    def test_feed_query_contract(self):
+        origin = "https://daily.jidadiao.fun"
+        for path, bucket, maximum in [("/api/feed", "feed:", 90), ("/api/feed/peek", "peek:", 60)]:
+            code, _, headers = self._req("OPTIONS", path, origin=origin, json_parse=False)
+            self.assertEqual(code, 204)
+            self.assertIn("Access-Control-Allow-Origin: " + origin, headers)
+            self.assertEqual(self._req("POST", path, {}, origin="https://other.test")[0], 403)
+            for bad in [[], {"exclude": ["x"] * 2001}, {"exclude": [[]]}, {"exclude": "x"}, {"channel": []}]:
+                self.assertEqual(self._req("POST", path, bad, origin=origin)[0], 400)
+            self.assertEqual(self._req("POST", path, {"exclude": ["x"] * 2000}, origin=origin)[0], 200)
+            self.assertEqual(self._req("POST", path, {"extra": "x" * (128 * 1024)}, origin=origin)[0], 413)
+            with mock.patch.object(api.H, "limited", return_value=True) as guard:
+                self.assertEqual(self._req("POST", path, {}, origin=origin)[0], 429)
+                guard.assert_called_once_with(maximum, bucket)
+        self.assertEqual(self._req("POST", "/api/feed/peek", {"since": "bad"}, origin=origin)[0], 400)
+        self.assertEqual(self._req("POST", "/api/feed", {"limit": []}, origin=origin)[0], 400)
+
     def test_full_feed_and_feedback_lifecycle(self):
         origin = "http://127.0.0.1:9090"
 

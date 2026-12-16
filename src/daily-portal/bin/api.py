@@ -2,7 +2,7 @@
 """DiaoDaily 叼报 · 统一 HTTP API 服务（:9090）。
 
 涵盖：
-- 抖音式信息流：GET /api/feed, GET /api/favorites, POST /api/feed/ingest
+- 抖音式信息流：GET/POST /api/feed 和 /api/feed/peek, GET /api/favorites, POST /api/feed/ingest
 - 每周主题皮肤：GET /api/theme/current, POST /api/theme/weekly
 - 偏好与反馈闭环：POST /api/signal, GET /api/signals/state, GET /api/preference-brief
 - 兼容既有端点：/api/favorite, /api/read, /api/status, /api/profile, /api/memories, /api/search, /go/*
@@ -363,7 +363,7 @@ class H(BaseHTTPRequestHandler):
     def do_OPTIONS(self):
         path = self.path.split("?")[0]
         allow_cors = (
-            path in ("/api/signal", "/api/signals/state", "/api/feed", "/api/favorites", "/api/theme/current", "/api/vault/summary", "/api/vault/items")
+            path in ("/api/signal", "/api/signals/state", "/api/feed", "/api/feed/peek", "/api/favorites", "/api/theme/current", "/api/vault/summary", "/api/vault/items")
             or path.startswith(("/api/vault/items/", "/api/vault/media/", "/api/vault/media-file/"))
         )
         self._cors = self.cors() if allow_cors else None
@@ -402,9 +402,8 @@ class H(BaseHTTPRequestHandler):
             return self.j(200, o)
         if path.startswith("/go/"):
             return self.go()
-        if path == "/api/feed":
-            self._cors = self.cors()
-            return self.feed_get(u)
+        if path in ("/api/feed", "/api/feed/peek"):
+            return self._serve_feed_query(path, u.query)
         if path == "/api/favorites":
             self._cors = self.cors()
             return self.favorites_get(u)
@@ -438,6 +437,8 @@ class H(BaseHTTPRequestHandler):
             return self.signal()
         if path == "/api/signals/batch":
             return self.signal_batch()
+        if path in ("/api/feed", "/api/feed/peek"):
+            return self._serve_feed_query(path)
         if path == "/api/feed/ingest":
             return self.feed_ingest()
         if path == "/api/theme/weekly":
@@ -583,27 +584,51 @@ class H(BaseHTTPRequestHandler):
         self.mark(date, kind)
         self.j(200, {"ok": True})
 
-    def feed_get(self, u):
-        if not self._browser_guard(90, "feed:"):
+    def _serve_feed_query(self, path, query=None):
+        self._cors = self.cors()
+        peek = path == "/api/feed/peek"
+        if not self._browser_guard(60 if peek else 90, "peek:" if peek else "feed:"):
             return
-        q = {
-            k: v[0][: (32768 if k == "exclude" else 1000)]
-            for k, v in parse_qs(u.query).items()
-        }
+        if query is None:
+            code, q = self.body(128 * 1024)
+            if code != 200:
+                return self.j(code, {"error": q})
+            excl = q.get("exclude", [])
+        else:
+            q = {k: v[0] for k, v in parse_qs(query).items()}
+            excl = [x for x in q.get("exclude", "").split(",") if x]
+        if (not isinstance(excl, list) or len(excl) > 2000
+                or any(not isinstance(x, str) or not 1 <= len(x) <= 200 for x in excl)):
+            return self.j(400, {"error": "exclude"})
         ch = q.get("channel", "all")
-        try:
-            limit = max(1, min(30, int(q.get("limit", "8"))))
-        except ValueError:
-            return self.j(400, {"error": "limit"})
-        excl = [x for x in (q.get("exclude") or "").split(",") if x][:1000]
-        inc_seen = q.get("include_seen") in ("1", "true", "yes")
         cat = q.get("category")
+        if not isinstance(ch, str) or (cat is not None and not isinstance(cat, str)):
+            return self.j(400, {"error": "channel/category"})
+        params = dict(channel=ch, category=cat, exclude_ids=excl)
+        if peek:
+            since = q.get("since")
+            if since is not None and (not isinstance(since, str) or not feed_ranker._parse_iso(since)):
+                return self.j(400, {"error": "since"})
+            params["since"] = since
+        else:
+            limit = q.get("limit", 8)
+            if isinstance(limit, bool) or not isinstance(limit, (int, str)):
+                return self.j(400, {"error": "limit"})
+            try:
+                params["limit"] = max(1, min(30, int(limit)))
+            except ValueError:
+                return self.j(400, {"error": "limit"})
+            inc = q.get("include_seen", False)
+            if inc not in (True, False, "1", "0", "true", "false", "yes", "no"):
+                return self.j(400, {"error": "include_seen"})
+            params["include_seen"] = inc in (True, "1", "true", "yes")
         c = pdb()
         try:
-            res = feed_ranker.rank_feed(c, channel=ch, limit=limit, exclude_ids=excl, include_seen=inc_seen, category=cat)
+            res = (feed_ranker.peek_feed if peek else feed_ranker.rank_feed)(c, **params)
         finally:
             c.close()
-        _decorate_feed_items(res.get("items") or [])
+        if not peek:
+            _decorate_feed_items(res.get("items") or [])
         self.j(200, res)
 
     def favorites_get(self, u):

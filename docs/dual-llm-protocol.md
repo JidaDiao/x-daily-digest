@@ -11,14 +11,18 @@
 
 ## 1. 全链路分工与配额优先级
 
-默认 Grok 每日预算 `DAILY_GROK_BUDGET=25`（按 Asia/Shanghai 零点自动复位），最后 **5 次**额度严格预留给 **P0**，防止低优先级任务挤占设计保真复刻：
+默认 Grok 每日预算 `DAILY_GROK_BUDGET=40`（按 Asia/Shanghai 零点自动复位），最后 **8 次**额度严格预留给 **P0**，防止低优先级任务挤占设计保真复刻：
 
 | 优先级 | `task_type` | 场景 | 正常双模型模式 | Grok 不可用降级态 |
 |---|---|---|---|---|
-| **P0** | `design_craft` | 每日 `hybrid` 可复刻设计元素 | 常规走 `dual_critic`（Grok 看图蓝图 → Muse 编码 → `render_diff.py` 产出 `side_by_side.png` → Grok 视觉挑刺并可附修订版 HTML → 复验择优）；每日 2 条主打卡走双盲 `dual_bakeoff`（独立盲写 → 脱敏 `A/B` 交叉盲评 → 择优或 CSS/JS 融合） | 保留证据包与蓝图，Muse 自修后复跑 `render_diff.py`。`hard_pass=true` 且 `final ≥ 75` 可首屏展示复刻。自动降级须标 `needs_grok_backfill=1` |
+| **P0** | `design_craft` | 每日 `hybrid` 可复刻设计元素 | 常规走 `dual_critic`（Grok 看图蓝图 → Muse 编码 → `render_diff.py` 产出 `side_by_side.png` → Grok 视觉挑刺并可附修订版 HTML → 复验择优）；早晚各最多 1 条主打卡走双盲 `dual_bakeoff`（独立盲写 → 脱敏 `A/B` 交叉盲评 → 择优或 CSS/JS 融合） | 保留证据包与蓝图，Muse 自修后复跑 `render_diff.py`。`hard_pass=true` 且 `final ≥ 75` 可首屏展示复刻。自动降级须标 `needs_grok_backfill=1` |
 | **P1** | `weekly_theme` | 每周一主题皮肤包 | Muse 提案 JSON → Grok 审配色层级与 AI 味风险 → 终稿入库 | `muse_only` + 服务端 WCAG 对比度硬校验（`--fg` 对 `--bg`/`--surface` `≥ 4.5:1`） |
 | **P2** | `design_enrich` | 每日 `media` 实拍拆解 & Design Vault 存量补标 | 5–10 条打包 1 批：Muse 初稿 → Grok 复核纠偏 → `enriched_by="dual"` | `enriched_by="muse"`（`_ENRICH_RANK` 中 `dual=2 > muse=1`，恢复后可覆盖升级） |
-| **P3** | `news_review` | 每日资讯与博客复核 | Muse 改写初评 → Grok 单次批审 Top 15–20、边界 `slop_risk 5–7` 与候选 3 篇博客 → 写入 `muse_scores.grok_scores`，`feed_ranker` 按 `0.5 / 0.5` 融合，任一方 `slop_risk ≥ 7` 自动拦截 | 纯 `muse_scores` 入库（`blend_mode="muse_only"`） |
+| **P3** | `news_review` | 每批资讯与博客复核 | Muse 改写初评 → Grok 单次批审 Top 15–20、边界 `slop_risk 5–7` 与本批至多 2 篇博客 → 写入 `muse_scores.grok_scores`，`feed_ranker` 按 `0.5 / 0.5` 融合，任一方 `slop_risk ≥ 7` 自动拦截 | 纯 `muse_scores` 入库（`blend_mode="muse_only"`） |
+
+- 旧预算 25 在首次写操作平滑升级到当前默认值，显式设置 `DAILY_GROK_BUDGET=25` 可保留旧值。其他自定义预算保持不变。按实际调用次数上报，不按条目数计费。
+- 对齐[调度表](schedule.md)的公开源 5 批、X 宽收 4 批、独立博客每日目标 3–6 篇和设计早晚各 6–8 条。Muse 终审，严格入库，不发布 `gh-pages` 日报。
+- 以 `job_id = task_type:target_id` 幂等建单。P3 每个小时批次一次打包，`target_id=2026-12-16T13`。P2 按设计批次打包，如 `2026-12-16-am`、`2026-12-16-pm`。P0 保留每件作品的唯一 ID，按批次、阶段和评审模式合并 Botbridge 请求，按 ID 分发结果。盲评只传脱敏候选，禁止跨作品混配。失败时只补未完成项目，同一任务重试复用原 ID。
 
 提示词模板位于 `src/design/prompts/`：`grok-blueprint.md`、`craft-demo.md`、`visual-critic.md`、`enrich-review.md`、`news-audit.md`。
 

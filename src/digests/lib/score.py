@@ -4,8 +4,8 @@
 核心特点：
 1. 本脚本零 LLM Token 消耗：可独立确定性打分，也可通过 `--muse-scores <json>` 融合 Muse 产出的语义分与事件聚类；
 2. 彻底移除周六副业精选（sidehustle）与过时旧事件正则；
-3. 博客条目（source=blog）独立走 `blog_pick`（每日严格精选 0–1 篇），不挤占主精选；
-4. 自动对接 prefs.db v6：读取动态画像加分、learning v2 钥匙因子与近 14 天已入库去重；
+3. 博客条目（source=blog）独立走 `blog_pick`（每日最多 6 篇），不挤占主精选；
+4. 自动对接 prefs.db v7：读取动态画像加分、learning v2 钥匙因子与近 14 天已入库去重；
 5. 支持 `--to-feed-json <path>` 直接导出供 `/api/feed/ingest` 使用的标准流卡片载荷。
 """
 from __future__ import annotations
@@ -57,15 +57,16 @@ TRACKING_KEYS = {
 
 TOPIC_CAP = 2
 CATEGORY_CAPS = {
-    "vps": 2,
-    "benchmark": 1,
-    "model_release": 2,
-    "github": 4,
-    "hn": 4,
+    "vps": 4,
+    "benchmark": 2,
+    "model_release": 4,
+    "github": 10,
+    "hn": 10,
 }
+BLOG_DAILY_CAP = 6
 EVENT_CAP = 1
 STALE_DAYS, STALE_FACTOR = 3, 0.6
-DEFAULT_LIMIT = 12
+DEFAULT_LIMIT = 30
 MIN_QUALITY_SCORE = 32.0
 
 ANIME_RE = re.compile(
@@ -349,12 +350,12 @@ def score_parts(it: dict, now: datetime, dynamic_terms: set[str] | None = None) 
 
 
 def load_items(date: str, root: Path | None = None) -> list[dict]:
-    """仅读取 items-DATE.json 与 items-public-DATE.json（周六副业已彻底移除）。"""
+    """依次合并当日 X 和公开源各批次，兼容旧日文件。"""
     base = root or ROOT
     out: list[dict] = []
-    for name in (f"items-{date}.json", f"items-public-{date}.json"):
-        path = base / name
-        if not path.is_file():
+    for path in sorted(base.glob(f"items-{date}*.json")) + sorted(base.glob(f"items-public-{date}*.json")):
+        name = path.name
+        if not path.is_file() or "sidehustle" in name or ".status." in name:
             continue
         data = json.loads(path.read_text(encoding="utf-8"))
         items = data.get("items") if isinstance(data, dict) else data
@@ -380,16 +381,11 @@ def load_muse_scores(path: str | None) -> dict[str, dict]:
     return out
 
 
-def load_recent_pushed(date: str, conn=None, prefs_mod=None, days: int = 14) -> tuple[set[str], set[str]]:
-    urls: set[str] = set()
-    clusters: set[str] = set()
-    if conn is not None and prefs_mod is not None:
-        try:
-            rp = prefs_mod.recent_pushed(conn, days=days)
-            urls |= {normalize_url(u) for u in rp.get("urls", ()) if u}
-            clusters |= {c.lower() for c in rp.get("clusters", ()) if c}
-        except Exception:
-            pass
+def load_recent_pushed(date: str, conn=None, prefs_mod=None, days: int = 14, *, recent=None) -> tuple[set[str], set[str]]:
+    if recent is None:
+        recent = prefs_mod.recent_pushed(conn, days=days) if conn is not None and prefs_mod else {}
+    urls = {normalize_url(u) for u in recent.get("urls", ()) if u}
+    clusters = {c.lower() for c in recent.get("clusters", ()) if c}
     if RECENT_PUSHED_PATH.is_file():
         try:
             data = json.loads(RECENT_PUSHED_PATH.read_text(encoding="utf-8"))
@@ -410,7 +406,7 @@ def load_recent_pushed(date: str, conn=None, prefs_mod=None, days: int = 14) -> 
     return urls, clusters
 
 
-def key_factor_for(it: dict, prefs_mod, conn, fb) -> dict:
+def key_factor_for(it: dict, prefs_mod, conn, fb, rules=None) -> dict:
     if prefs_mod is None or conn is None:
         return {"factor": 1.0, "keys": [], "why": []}
     card = {
@@ -426,7 +422,7 @@ def key_factor_for(it: dict, prefs_mod, conn, fb) -> dict:
         "id": it.get("id") or "",
         "item_id": it.get("id") or "",
     }
-    return prefs_mod.item_factor(conn, card, fb=fb)
+    return prefs_mod.item_factor(conn, card, fb=fb, rules=rules)
 
 
 def dedupe(items: list[dict]) -> list[dict]:
@@ -500,16 +496,19 @@ def apply_caps(ranked: list[dict], limit: int, min_quality: float = MIN_QUALITY_
     return picked, dict(rejected)
 
 
-def mark_stale_by_age(items: list[dict], edition_date: str) -> None:
-    try:
-        ed = datetime.fromisoformat(edition_date).replace(tzinfo=SH)
-    except ValueError:
-        return
+def scoring_time(date: str) -> datetime:
+    now = datetime.now(SH)
+    if date < now.date().isoformat():
+        return datetime.fromisoformat(f"{date}T12:00:00+08:00")
+    return now
+
+
+def mark_stale_by_age(items: list[dict], now: datetime) -> None:
     for it in items:
         pub = parse_time(it.get("published_at") or it.get("created_at"))
         if not pub:
             continue
-        if (ed - pub.astimezone(SH)).days > STALE_DAYS:
+        if (now - pub.astimezone(SH)).days > STALE_DAYS:
             it["score"] = {
                 **it["score"],
                 "total": round(it["score"]["total"] * STALE_FACTOR, 2),
@@ -628,15 +627,13 @@ def pick(
     root: Path | None = None,
     min_quality: float = MIN_QUALITY_SCORE,
     record_pushed: bool = False,
+    blog_limit: int = BLOG_DAILY_CAP,
 ) -> dict:
     raw = load_items(date, root=root)
     muse_map = load_muse_scores(muse_scores_path)
-    now = datetime.now(timezone.utc)
-    try:
-        now = datetime.fromisoformat(f"{date}T12:00:00").replace(tzinfo=SH).astimezone(timezone.utc)
-    except ValueError:
-        pass
-
+    now = scoring_time(date)
+    recent = {}
+    rules = None
     exclude_counts: dict[str, int] = defaultdict(int)
     prefs_mod = conn = fb = None
     dynamic_terms: set[str] = set()
@@ -649,15 +646,19 @@ def pick(
             import prefs as prefs_mod  # type: ignore
             conn = prefs_mod.connect(db_path)
             fb = prefs_mod.feedback_from_db(conn)
+            rules = prefs_mod.manual_rules(conn)
+            recent = prefs_mod.recent_pushed(conn, days=14)
             for k, val in fb.boost.items():
                 if val >= 0.4 and k.startswith("kw:"):
                     dynamic_terms.add(k[3:].replace("_", " "))
         except Exception as e:
+            if conn is not None:
+                conn.close()
             exclude_counts["prefs_error"] = 1
             prefs_mod = conn = fb = None
             sys.stderr.write(f"[score] prefs unavailable: {e}\n")
 
-    recent_urls, recent_clusters = load_recent_pushed(date, conn=conn, prefs_mod=prefs_mod)
+    recent_urls, recent_clusters = load_recent_pushed(date, recent=recent)
     main_scored: list[dict] = []
     blog_cands: list[dict] = []
 
@@ -687,7 +688,8 @@ def pick(
         tk = topic_key(it)
         nu = normalize_url(it.get("url") or "")
         cl = str(it.get("event_cluster") or "").lower()
-        if (nu and nu in recent_urls) or (cl and cl in recent_clusters) or (ek and ek in recent_clusters):
+        if (it.get("id") in recent.get("item_ids", ()) or (nu and nu in recent_urls)
+                or (cl and cl in recent_clusters) or (ek and ek in recent_clusters)):
             exclude_counts["recent_pushed"] += 1
             continue
 
@@ -695,7 +697,7 @@ def pick(
         it["category"] = category_of(it)
         it["topic_key"] = tk
         it["event_key"] = ek
-        info = key_factor_for(it, prefs_mod, conn, fb)
+        info = key_factor_for(it, prefs_mod, conn, fb, rules)
         factor = float(info.get("factor") or 1.0)
         it["key_factor"] = factor
         it["key_keys"] = info.get("keys") or []
@@ -722,9 +724,9 @@ def pick(
         else:
             main_scored.append(it)
 
-    # 博客严格每日精选 1 篇（补质量门槛与时效检查；不二次乘 key_factor）
+    # 博客按当日剩余名额单独精选（补质量门槛与时效检查；不二次乘 key_factor）
     blog_cands = dedupe(blog_cands)
-    mark_stale_by_age(blog_cands, date)
+    mark_stale_by_age(blog_cands, now)
     blog_cands = [b for b in blog_cands if b["score"]["total"] >= min_quality]
 
     def _blog_sort_key(b: dict) -> float:
@@ -734,10 +736,11 @@ def pick(
         return float(b["score"]["total"])
 
     blog_cands.sort(key=lambda b: -_blog_sort_key(b))
-    blog_pick = [_serialize_row(blog_cands[0], 1)] if blog_cands else []
+    remaining = max(0, min(blog_limit, BLOG_DAILY_CAP) - recent.get("blog_today_count", 0))
+    blog_pick = [_serialize_row(item, i) for i, item in enumerate(blog_cands[:remaining], 1)]
 
     main_scored = dedupe(main_scored)
-    mark_stale_by_age(main_scored, date)
+    mark_stale_by_age(main_scored, now)
     main_scored.sort(key=lambda i: -i["score"]["total"])
     selected, cap_rej = apply_caps(main_scored, limit, min_quality=min_quality)
     for k, v in cap_rej.items():
@@ -806,6 +809,7 @@ def main(argv: list[str] | None = None) -> int:
     ap = argparse.ArgumentParser(description="叼报精选 v2：确定性打分 + Muse 语义融合")
     ap.add_argument("--date", required=True, help="YYYY-MM-DD")
     ap.add_argument("--limit", type=int, default=DEFAULT_LIMIT)
+    ap.add_argument("--blog-limit", type=int, default=BLOG_DAILY_CAP, choices=range(BLOG_DAILY_CAP + 1))
     ap.add_argument("--json", action="store_true", help="只打 JSON 到 stdout")
     ap.add_argument("-o", "--out", help="写入 JSON 文件")
     ap.add_argument("--prefs-db", default=None, help="prefs.db 路径；默认读 PREFS_DB")
@@ -818,7 +822,7 @@ def main(argv: list[str] | None = None) -> int:
     result = pick(
         args.date, limit=args.limit, prefs_db=args.prefs_db,
         muse_scores_path=args.muse_scores, min_quality=args.min_quality,
-        record_pushed=args.record_pushed,
+        record_pushed=args.record_pushed, blog_limit=args.blog_limit,
     )
     text = json.dumps(result, ensure_ascii=False, indent=2)
     if args.out:
@@ -840,11 +844,9 @@ def main(argv: list[str] | None = None) -> int:
             s = row["score"]
             print(f"{row['rank']:2d}. [{s['total']:5.1f}×{row['key_factor']}] {(row.get('category') or '-'):12s} {row['title'][:48]}")
             print(f"    {row['url']}")
-        if result["blog_pick"]:
-            b = result["blog_pick"][0]
+        for b in result["blog_pick"]:
             print(f"📝 BLOG: {b['title'][:52]} ({b['url']})")
     assert result["selected_count"] <= args.limit, "over limit"
-    assert len(result["blog_pick"]) <= 1, "blog over 1"
     return 0
 
 

@@ -76,14 +76,22 @@ def _history(path, db, start, today):
                 entry = dates[row["date"]]
                 entry["sites"].append(row["url"] or row["author"] or "")
                 entry["categories"].append(json.loads(row["payload"] or "{}").get("category"))
-            rows.extend({"date": day, **entry} for day, entry in dates.items())
+            rows.extend({"date": day, "_db_total": True, **entry} for day, entry in dates.items())
     return rows, brief
 
 
-def _usage(rows, candidates, today, cat_days):
+def _usage(rows, candidates, today, cat_days, *, today_categories=None):
     aliases = {learning._norm_design_slug(c["name"]): c["host"] for c in candidates}
     daily, categories = defaultdict(Counter), defaultdict(Counter)
+    # history 重跑时同 (date, batch) 最后一条有效。DB 行已是整日汇总，不参与分批求和。
+    batches, db = {}, {}
     for row in rows:
+        day = row["date"][:10]
+        if row.get("_db_total"):
+            db[day] = row
+        else:
+            batches[day, row.get("batch") or ""] = row
+    for row in [*batches.values(), *db.values()]:
         age = (today - datetime.date.fromisoformat(row["date"][:10])).days
         if age < 0:
             continue
@@ -93,11 +101,18 @@ def _usage(rows, candidates, today, cat_days):
             if key:
                 host, _ = prefs.design_url_parts(key if "://" in key else "https://" + key)
                 counts[aliases.get(learning._norm_design_slug(key), host)] += 1
-        # 同一批既写 history 又写 feed_items。按日逐站取较大计数，避免重复扣额。
-        daily[age] |= counts
-        if 0 < age <= cat_days:
-            cats = row.get("categories") or []
-            categories[age] |= Counter(cats)
+        cats = Counter(row.get("categories") or [])
+        if row.get("_db_total"):
+            daily[age] |= counts
+            if age <= cat_days:
+                categories[age] |= cats
+        else:
+            daily[age] += counts
+            if age <= cat_days:
+                categories[age] += cats
+    current = categories.pop(0, Counter())
+    if today_categories is not None:
+        today_categories.update(current)
     totals = sum(categories.values(), Counter())
     return daily, {c: totals[c] for c in CATEGORIES}
 
@@ -132,18 +147,18 @@ def _quota(cand, cfg, daily, weights, blocked, cooldown):
     week = sum(counts[host] for age, counts in daily.items() if age < cfg.get("window_days", 7))
     day = daily[0][host]
     age = min((a for a, counts in daily.items() if counts[host]), default=None)
-    weekly = min(1, cfg.get("direct_weekly", 1))
-    limit = min(1, cfg.get("daily", 1))
+    weekly = cfg.get("direct_weekly", 1)
+    limit = cfg.get("daily", 1)
     if directory:
-        weekly = cfg.get("directory_weekly", 2)
+        weekly = cfg.get("directory_weekly", 3)
         if score >= 1.8:
-            weekly += 2
-            limit = min(2, cfg.get("favorite_daily", 2), cand.get("favorite_daily", limit))
+            weekly = cfg.get("max_weekly", 6)
+            limit = min(cfg.get("favorite_daily", 3), cand.get("favorite_daily", limit))
         elif score >= 0.5:
             weekly += 1
     if site < 0 or score < 0:
         weekly = min(weekly, 1)
-    weekly = min(4, cfg.get("max_weekly", 4), weekly)
+    weekly = min(cfg.get("max_weekly", 6), weekly)
     reason = None
     if keys.intersection(blocked) or name.lower() in blocked or site <= -1.5:
         reason, weekly = "avoided", 0
@@ -160,14 +175,15 @@ def _quota(cand, cfg, daily, weights, blocked, cooldown):
     }
 
 
-def _plan_slots(target, quota, cfg, by_cat, cat_counts, quotas):
+def _plan_slots(target, quota, cfg, by_cat, cat_counts, quotas, today_categories):
     group_counts, site_counts, picked = Counter(), Counter(), Counter()
     group_cap = cfg.get("max_per_group", 3)
     explore_days = cfg.get("exploration_days", 21)
-    explore_target = min(target, cfg.get("exploration_slots", 3))
-    min_repro = min(target, cfg.get("min_reproductions", 6))
+    explore_target = min(target, cfg.get("exploration_slots", 2))
+    min_repro = min(target, cfg.get("min_reproductions", 4))
     bakeoff_left = quota.get("bakeoff_per_day", 2)
     slots = []
+    covered = today_categories or Counter()
     explore_count = repro_count = 0
 
     def available(cand):
@@ -183,8 +199,9 @@ def _plan_slots(target, quota, cfg, by_cat, cat_counts, quotas):
 
     for idx in range(1, target + 1):
         # 优先补足稀缺品类，在候选耗尽时改选其他品类，绝不输出空槽或穿透站点上限。
-        cats = sorted(CATEGORIES, key=lambda c: (picked[c] > 0, cat_counts[c] + picked[c], c))
+        cats = sorted(CATEGORIES, key=lambda c: (picked[c] > 0, covered[c], cat_counts[c] + picked[c], c))
         options = [(cat, c) for cat in cats if picked[cat] < quota.get("max_per_category", 3)
+                   if covered[cat] + picked[cat] < quota["daily_max_per_category"]
                    for c in by_cat[cat] if available(c)]
         if not options:
             break
@@ -192,6 +209,10 @@ def _plan_slots(target, quota, cfg, by_cat, cat_counts, quotas):
             options = [(cat, c) for cat, c in options if c["repro_required"]]
             if not options:
                 break
+        if today_categories is not None:
+            unused = [(cat, c) for cat, c in options if not quotas[c["name"]]["daily_used"]]
+            if unused:
+                options = unused
         exploring = explore_count < explore_target
         if exploring:
             fresh = [(cat, c) for cat, c in options if cold(c) and c["preference_score"] >= 0]
@@ -242,20 +263,32 @@ def recommend_candidates(
     prefs_db: str | None = None,
     history_path: Path | None = None,
     sources_path: Path | None = None,
+    batch: str | None = None,
+    target: int | None = None,
 ) -> dict:
     today = datetime.date.fromisoformat(date)
     cfg = yaml.safe_load((sources_path or DESIGN_ROOT / "sources.yaml").read_text(encoding="utf-8"))
     srcs = cfg["sources"]
     cd_days = int(cfg.get("cooldown_days", 30))
-    daily_target = int(cfg.get("daily_target", 10))
-    quota = cfg.get("category_quota") or {}
+    daily_target = int(cfg.get("daily_target", 14))
+    if target is None:
+        target = int(cfg.get("batch_target", 7)) if batch else daily_target
+    if target < 1:
+        raise ValueError("target must be positive")
+    quota = dict(cfg.get("category_quota") or {})
+    quota["daily_max_per_category"] = quota.get("max_per_category", 3)
+    if batch:
+        quota.update(min_distinct=quota.get("batch_min_distinct", 4),
+                     max_per_category=quota.get("batch_max_per_category", 2),
+                     bakeoff_per_day=quota.get("bakeoff_per_batch", 1))
     win_days = int(quota.get("window_days", 7))
     limits = cfg.get("source_quota") or {}
     days = max(cd_days, win_days, limits.get("exploration_days", 21), limits.get("window_days", 7))
     candidates = _candidates(srcs)
     rows, brief = _history(history_path or DESIGN_ROOT / "design-history.json",
                            prefs_db, today - datetime.timedelta(days=days), today)
-    daily, cat_counts = _usage(rows, candidates, today, win_days)
+    today_categories = Counter()
+    daily, cat_counts = _usage(rows, candidates, today, win_days, today_categories=today_categories if batch else None)
     weights, blocked = _preferences(brief, limits)
     poor_repro = (brief.get("design_quality_issues") or {}).get("items") or []
     quotas, available = {}, []
@@ -275,11 +308,11 @@ def recommend_candidates(
             -c["preference_score"], quotas[c["name"]]["weekly_used"],
             hashlib.sha256(f"{date}/{cat}/{c['name']}".encode()).digest(),
         ))
-    underrep = sorted(CATEGORIES, key=lambda c: (cat_counts[c], c))
-    suggested_slots, warnings = _plan_slots(daily_target, quota, limits, by_cat, cat_counts, quotas)
-    # 对齐 build.py v4/v5 硬门禁：交互(含兼具) ≥ 4、界面(含兼具) ≥ 3、兼具 ≤ 2
-    min_ix = min(4, len(suggested_slots))
-    min_ui = min(3, len(suggested_slots))
+    underrep = sorted(CATEGORIES, key=lambda c: (today_categories[c], cat_counts[c], c))
+    suggested_slots, warnings = _plan_slots(target, quota, limits, by_cat, cat_counts, quotas, today_categories if batch else None)
+    # 与构建器保持一致，兼具同时计入交互和界面。
+    min_ix = min(2 if batch else 4, len(suggested_slots))
+    min_ui = min(2 if batch else 3, len(suggested_slots))
     ix_cnt = sum(1 for sl in suggested_slots if sl["focus_hint"] in ("交互", "兼具"))
     ui_cnt = sum(1 for sl in suggested_slots if sl["focus_hint"] in ("界面", "兼具"))
     both_cnt = sum(1 for sl in suggested_slots if sl["focus_hint"] == "兼具")
@@ -306,6 +339,9 @@ def recommend_candidates(
     return {
         "date": date,
         "daily_target": daily_target,
+        "batch": batch,
+        "target": target,
+        "today_category_counts": dict(today_categories),
         "cooldown_days": cd_days,
         "cooldown_count": len({h for age, counts in daily.items() if age <= cd_days for h in counts}),
         "source_quotas": quotas,
@@ -329,10 +365,12 @@ def recommend_candidates(
 
 def main():
     ap = argparse.ArgumentParser(description="设计灵感 v5 多品类候选池与槽位建议")
-    ap.add_argument("--date", default=datetime.date.today().isoformat())
+    ap.add_argument("--date", default=datetime.datetime.now(prefs.SH).date().isoformat())
+    ap.add_argument("--batch", help="例如 am 或 pm")
+    ap.add_argument("--target", type=int, help="覆盖本次建议槽位数")
     ap.add_argument("--prefs-db", default=os.environ.get("PREFS_DB"))
     args = ap.parse_args()
-    print(json.dumps(recommend_candidates(args.date, args.prefs_db), ensure_ascii=False, indent=2))
+    print(json.dumps(recommend_candidates(args.date, args.prefs_db, batch=args.batch, target=args.target), ensure_ascii=False, indent=2))
 
 
 if __name__ == "__main__":

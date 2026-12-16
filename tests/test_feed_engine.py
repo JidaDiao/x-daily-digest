@@ -24,6 +24,59 @@ class FeedEngineTests(unittest.TestCase):
         if os.path.exists(self.tmp.name):
             os.unlink(self.tmp.name)
 
+    def test_blog_day_uses_shanghai_ingestion_time_and_independent_week(self):
+        now = datetime.datetime.now(prefs.SH)
+        start = now.replace(hour=0, minute=0, second=0, microsecond=0)
+
+        def stamp(dt):
+            return dt.astimezone(datetime.timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+
+        for n, when in enumerate((start, start - datetime.timedelta(seconds=1),
+                                  now - datetime.timedelta(days=6), now - datetime.timedelta(days=8), start)):
+            self.c.execute(
+                "INSERT INTO feed_items(item_id, channel, source, title, date, author, url_norm, ingested_at, status) "
+                "VALUES(?, 'blog', 'blog', 'blog', '2026-01-01', ?, ?, ?, ?)",
+                (f"blog:{n}", f"Author{n}", f"https://www.blog{n}.test/post", stamp(when),
+                 "filtered" if n == 4 else "active"))
+        result = prefs.recent_pushed(self.c, days=2)
+        self.assertEqual(result["item_ids"], {"blog:0", "blog:1"})
+        self.assertEqual(result["blog_today_count"], 1)
+        self.assertEqual(result["blog_recent_sites"], {f"blog{n}.test" for n in range(3)} |
+                                                     {f"author{n}" for n in range(3)})
+
+    def test_large_pool_recall_and_lightweight_category_peek(self):
+        c = self.c
+        c.execute("DROP INDEX fi_chan_stat_ing")
+        prefs.migrate(c)
+        prefs.ingest_feed_items(c, [
+            {"channel": "design", "title": "Card", "category": "card", "item_id": "design:one",
+             "payload": {"demo_html": "x" * 50000}},
+            {"channel": "blog", "title": "Post", "item_id": "blog:one"},
+        ])
+        c.execute("UPDATE feed_items SET ingested_at='2026-12-11T00:00:00Z'")
+        c.executemany("INSERT INTO feed_items(item_id,channel,source,title,ingested_at) "
+                      "VALUES(?,'news','hn','new','2026-12-12T00:00:00Z')",
+                      [(f"hn:{i}",) for i in range(500)])
+        trace = []
+        c.set_trace_callback(trace.append)
+        items = feed_ranker.rank_feed(c)["items"]
+        self.assertEqual({i["channel"] for i in items}, {"news", "blog", "design"})
+        self.assertEqual(sum("SELECT * FROM signals" in q for q in trace), 1)
+        self.assertEqual(sum("FROM memories" in q for q in trace), 1)
+        sql = next(q for q in trace if "UNION ALL" in q)
+        plan = [row[-1] for row in c.execute("EXPLAIN QUERY PLAN " + sql)]
+        self.assertEqual(sum("fi_chan_stat_ing" in step for step in plan), 3)
+        trace.clear()
+        self.assertEqual(feed_ranker.peek_feed(c)["unseen_count"], 502)
+        self.assertEqual(feed_ranker.peek_feed(c, "design", category="card")["unseen_count"], 1)
+        for cat in ("typography", "unknown"):
+            self.assertEqual(feed_ranker.peek_feed(c, "design", category=cat)["unseen_count"], 0)
+        self.assertFalse(any("SELECT f.*" in q or "SELECT * FROM signals" in q for q in trace))
+        cat_query = next(q for q in trace if "fi_design_category" in q)
+        self.assertTrue(any("fi_design_category" in step[-1] for step in c.execute("EXPLAIN QUERY PLAN " + cat_query)))
+        self.assertEqual(feed_ranker.rank_feed(c, exclude_ids={f"hn:{i}" for i in range(499)})["unseen_remaining"], 0)
+        self.assertEqual(feed_ranker.rank_feed(c, "news", exclude_ids={f"hn:{i}" for i in range(499)})["items"][0]["item_id"], "hn:499")
+
     def test_ingest_filters_slop_and_dedupes(self):
         now_iso = datetime.datetime.now(datetime.timezone.utc).isoformat()
         items = [

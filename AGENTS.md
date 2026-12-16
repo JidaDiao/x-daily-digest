@@ -2,7 +2,7 @@
 
 系统自 **2026-12-10** 起升级为 **「后台静默囤料 + 抖音式全屏信息流 + 每周主题皮肤」**：
 - **无每日打卡负担**：取消日历三环签到、取消 12:00 强制每日推送打卡、彻底移除周六副业精选。
-- **数据照常每天采集并持久化入库**：用户随时打开手机门户 `https://daily.jidadiao.fun`，像刷抖音一样竖滑浏览，越刷越准。
+- **每隔几小时采集新料并持久化入库**：用户随时打开手机门户 `https://daily.jidadiao.fun`，像刷抖音一样竖滑浏览，越刷越准。
 - **LLM Token 统一归 Muse**：本仓库严禁提交任何 API Key；常规 LLM 生成/改写任务统一归 Muse，VPS 侧仅允许通过 `/etc/daily/api.env`（权限 `600`）配置可选的 Embedding 向量化端点（阿里百炼或自托管双 3090 OpenAI 兼容服务），具体协议见 [docs/muse-protocol.md](docs/muse-protocol.md)。
 
 ---
@@ -22,31 +22,21 @@
 
 ---
 
-## 2. 每日后台静默流水线（Asia/Shanghai）
+## 2. 后台多批次流水线（Asia/Shanghai）
 
-1. **凌晨 / 上午 · 设计灵感 2.0（固定 10 条）**：
-   - 来源：`src/design/sources.yaml`（优先个人 Mobbin Collections + 多源设计站 + macOS 原生应用池），30 天站点冷却。
-   - 规则：**固定 10 条**，涵盖 `Web` / `macOS` 可交互 Live Demo 与 `App` Mobbin 原图/原视频，**不限定各品类配额**；`交互 ≥ 4`、`界面 ≥ 3`、`兼具 ≤ 2`。
-   - 产物：由 Muse 产出并通过 `src/design/build.py DATE --export-feed ... --check` 校验后，入库 `POST /api/feed/ingest`（静态归档推 `gh-pages` 时遵循外置 `.mp4` 资产目录）。
-2. **10:20 · 公开源并发抓取**：
-   - 入口：`./src/daily-portal/collectors/run.sh`（支持 `--ingest-fallback` 直接兜底写入内容池）。
-   - 源：`github`（Trending + Search New，过滤刷星水仓）、`hn`（HN Top + Show HN）、`ai`（官方一手工程/AI RSS）、`blog`（93 站并发 + 主题相关性门控 + **每日严格精选 1 篇**），`linux.do` 优雅跳过。
-3. **~10:30 · X 素材（Grok Bot）**：
-   - 窗口：前一日 12:00 – 当日 10:30，投递 `items-DATE.json` 到 VPS `/srv/daily/inbox/x/`。
-   - **已彻底移除周六副业精选（`items-sidehustle-*.json`）**。
-   - 整类不收 ACG/动画/二次元、安卓去广告、Rust 专题、族谱类、AI 凑数 listicle。
-4. **素材齐后 · Muse 语义加工并入库**：
-   - Muse 拉取 `GET /api/preference-brief` → 消费 X + 公开源 + 1 篇博客做中文改写、语义打分与聚类 → 调用 `POST /api/feed/ingest` 写入 `prefs.db.feed_items`。
-   - 若离线调试或 Muse 未跑，可运行：`PREFS_DB=/srv/daily/data/prefs.db python3 src/digests/lib/score.py --date DATE --record-pushed`。
-5. **每周一 · 主题皮肤换装（Muse）**：
-   - 主骨架永远不变（保证抖音式全屏竖滑与单手操作手感）；
-   - 每周一 Muse 基于高分收藏元素生成一套皮肤 JSON 推至 `POST /api/theme/weekly`（4 周元素冷却 + 色相差 ≥ 30°）。
+各窗口与上线建议见 [docs/schedule.md](docs/schedule.md)。不推送打卡，不生成或发布新的 `gh-pages` 静态日报。
+
+1. **公开源每天 5 批**。运行 `src/daily-portal/collectors/run.sh`，默认 `--batch auto`，输出 `items-public-YYYY-MM-DDTHH.json`。每批 ≤40 条，含 GitHub、HN Top/Show、20 站 AI/工程 RSS 及 93 站独立博客池。选取前按 URL 和 ID 对照 14 天入库记录与 7 天其他批次文件。博客每批 ≤2、每日目标 3–6 篇，同站冷却 7 天，`blog_rank ≥ 3.5`。Linux.do 不可用时跳过。
+2. **X 每天 4 批**。Grok Bot 按连续窗口宽收，投递 `items-YYYY-MM-DDTHH.json` 到 VPS `/srv/daily/inbox/x/`。两类文件的 `batch` 与文件名中的上海日期小时一致。禁收 ACG/动画/二次元、安卓去广告、Rust 专题、族谱类和 AI 凑数 listicle。停用周六副业精选。
+3. **Muse 按批终审入库**。读取 `GET /api/preference-brief`，合并去重、中文改写、打分、聚类，用 `POST /api/feed/ingest` 入库。Grok 复核按批打包，默认每日 40 次、最后 8 次留给 P0。缺批不阻塞，补跑用原批次。兜底用 `score.py --date DATE --blog-limit 6 --record-pushed`（先设置 `PREFS_DB`、`DIGESTS_ROOT`）。
+4. **设计灵感 v5 早晚两批**。选题、阶段记录、构建使用相同的 `--batch am` 或 `--batch pm`。各目标 7 条，通常 6–8 条，硬范围 5–8，交互和界面各 ≥2、兼具 ≤2，至少 4 类、单类 ≤2。独立站冷却 30 天，目录按具体作品去重。用 `build.py DATE --batch am --blocks DIR --export-feed FILE --check` 校验，按 [设计规范](docs/design-inspiration.md) 严格入库。无批次的旧构建仍执行原日期规则。
+5. **周一主题皮肤**。Muse 基于收藏生成皮肤 JSON，推至 `POST /api/theme/weekly`。元素冷却 4 周，色相差 ≥30°，主骨架与单手竖滑手感保持不变。
 
 ---
 
 ## 3. 推荐与反馈闭环（v2）
 
-- **实时重排**：前端滚动预取 `GET /api/feed`，每次加载 8 条；点 👎 立即上报并丝滑切下一张，下一批预取实时吸收 `learning.py v2` 降权（`author_mute` 单次强降权、`not_interested` 单次细粒度生效、`PENALTY_FLOOR=0.12`、`unvote` 彻底撤销、隐式停留/快划辅助校准）。
+- **实时重排**：前端滚动预取 `GET /api/feed` 或 `POST /api/feed`，默认每次 8 条。长会话用 JSON 数组排除已加载 ID，回到前台可用 `POST /api/feed/peek` 探测新料。点 👎 即时上报，下一批预取实时吸收 `learning.py v2` 降权（`author_mute` 单次强降权、`not_interested` 单次细粒度生效、`PENALTY_FLOOR=0.12`、`unvote` 彻底撤销、隐式停留/快划辅助校准）。
 - **已踩不再推**：`dislike` 与 `<=2★` 项在 `feed_ranker.py` 中直接过滤不再出现。
 
 ---
