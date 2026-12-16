@@ -124,11 +124,9 @@ def _row_to_item(r, state: dict, kf_info: dict, final_score: float, explore: boo
     return item
 
 
-def _score_row(r, c, fb, now_utc: datetime.datetime) -> tuple[float, dict, bool]:
-    tags = json.loads(r["tags"] or "[]")
+def _score_row(r, c, fb, now_utc: datetime.datetime, rules, category, tags) -> tuple[float, dict, bool]:
     entities = json.loads(r["entities"] or "[]")
     ms = json.loads(r["muse_scores"] or "{}")
-    payload = json.loads(r["payload"] or "{}")
     card = {
         "item_id": r["item_id"],
         "id": r["item_id"],
@@ -144,9 +142,9 @@ def _score_row(r, c, fb, now_utc: datetime.datetime) -> tuple[float, dict, bool]
         "summary": r["summary"] or "",
         "kind": r["kind"] or "",
         "focus": r["focus"] or "",
-        "category": _design_category(r, tags, payload) or "",
+        "category": category or "",
     }
-    kf = prefs.item_factor(c, card, fb=fb)
+    kf = prefs.item_factor(c, card, fb=fb, rules=rules)
     muse_s = _muse_composite(ms)
     base = (0.7 * muse_s + 0.3 * float(r["base_score"])) if muse_s is not None else float(r["base_score"])
     pub = _parse_iso(r["published_at"]) or _parse_iso(r["ingested_at"]) or now_utc
@@ -282,6 +280,72 @@ def _interleave_and_diversify(candidates: list[dict], channel: str, limit: int, 
     return picked
 
 
+CHANNEL_LIMITS = {"news": 360, "design": 180, "blog": 120}
+
+
+def _filters(channel, category):
+    ch = channel if channel in CHANNEL_LIMITS else "all"
+    if ch != "design" or not category or str(category).strip().lower() in ("", "all"):
+        return ch, None
+    raw = str(category).strip().lower().replace("-", "_").replace(" ", "_")
+    return ch, design_synonyms.TYPE_TO_CATEGORY.get(raw, raw)
+
+
+def _blocked(state):
+    return (state.get("vote") == "dislike"
+            or (state.get("rating") is not None and float(state["rating"]) <= 2))
+
+
+def peek_feed(c, channel="all", exclude_ids=None, category=None, since=None):
+    """按入库时间探测未读项。只读取索引、曝光和有效投票，不打分或加载演示内容。"""
+    ch, cat = _filters(channel, category)
+    result = {"channel": ch, "unseen_count": 0, "latest_ingested_at": None}
+    if cat and cat not in design_synonyms.CATEGORIES:
+        return result
+    fields = "f.item_id, f.ingested_at"
+    index = ""
+    if cat:
+        index = "INDEXED BY fi_design_category"
+        fields += f", {prefs.DESIGN_CATEGORY_SQL} AS category, f.channel, f.title, f.summary, f.tags"
+    sql = f"""SELECT {fields} FROM feed_items f {index}
+              LEFT JOIN user_impressions u ON u.item_id=f.item_id
+              WHERE f.status='active' AND coalesce(u.seen_count,0)=0"""
+    args = []
+    if cat:
+        sql += " AND f.channel='design'"
+    elif ch != "all":
+        sql += " AND f.channel=?"
+        args.append(ch)
+    else:
+        sql += " AND f.channel IN ('news','design','blog')"
+    if since:
+        dt = _parse_iso(since)
+        if not dt:
+            raise ValueError("since")
+        sql += " AND f.ingested_at>?"
+        args.append(dt.astimezone(datetime.timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ"))
+    excluded = set(exclude_ids or ())
+    cursor = c.execute(sql, args)
+    while rows := cursor.fetchmany(600):
+        candidates = {}
+        for r in rows:
+            if r["item_id"] in excluded:
+                continue
+            if cat and r["category"] != cat:
+                # 旧数据可能缺少显式分类，复用与排序相同的标题/标签推断。
+                if _design_category(r, json.loads(r["tags"] or "[]"), {"category": r["category"]}) != cat:
+                    continue
+            candidates[r["item_id"]] = r["ingested_at"]
+        if not candidates:
+            continue
+        states = prefs.get_item_states(c, list(candidates), votes_only=True)
+        for iid, ts in candidates.items():
+            if not _blocked(states.get(iid, {})):
+                result["unseen_count"] += 1
+                result["latest_ingested_at"] = max(result["latest_ingested_at"] or "", ts)
+    return result
+
+
 def rank_feed(
     c,
     channel: str = "all",
@@ -292,41 +356,39 @@ def rank_feed(
     asof: datetime.datetime | None = None,
 ) -> dict:
     """实时推荐流排序出口。"""
-    ch = channel if channel in ("all", "news", "design", "blog") else "all"
-    cat_filter = None
-    if ch == "design" and category and str(category).strip().lower() not in ("", "all"):
-        raw_cat = str(category).strip().lower().replace("-", "_").replace(" ", "_")
-        cand_cat = design_synonyms.TYPE_TO_CATEGORY.get(raw_cat, raw_cat)
-        if cand_cat not in design_synonyms.CATEGORIES:
-            return {
-                "channel": ch,
-                "items": [],
-                "has_more": False,
-                "unseen_remaining": 0,
-                "generated_at": prefs.now(),
-            }
-        cat_filter = cand_cat
+    ch, cat_filter = _filters(channel, category)
     limit = max(1, min(30, int(limit)))
-    excl = set(exclude_ids or ())
     now_utc = asof or datetime.datetime.now(datetime.timezone.utc)
+    if cat_filter and cat_filter not in design_synonyms.CATEGORIES:
+        return {"channel": ch, "items": [], "has_more": False, "unseen_remaining": 0, "generated_at": prefs.now()}
 
-    sql = """
-        SELECT f.*,
-               coalesce(u.seen_count, 0) AS seen_count,
-               coalesce(u.max_dwell_ms, 0) AS max_dwell_ms,
-               coalesce(u.quick_skipped, 0) AS quick_skipped
-        FROM feed_items f
-        LEFT JOIN user_impressions u ON u.item_id = f.item_id
-        WHERE f.status = 'active'
-    """
-    args: list = []
-    if ch != "all":
-        sql += " AND f.channel = ?"
-        args.append(ch)
-    scan_limit = 2000 if cat_filter else 400
-    sql += f" ORDER BY f.ingested_at DESC LIMIT {scan_limit}"
-
-    rows = c.execute(sql, args).fetchall()
+    # 在每个分支 LIMIT 之前排除长会话已加载项，避免一个频道占满整个窗口。
+    scan_limit = 2000 if cat_filter else 600
+    windows = CHANNEL_LIMITS if ch == "all" else {ch: scan_limit}
+    # 仅对最终入选的卡片取 payload，避免分类召回时同时驻留上千段 demo 和视频。
+    sql = f"""SELECT f.item_id, f.channel, f.source, f.kind, f.focus, f.title, f.summary,
+                    f.url, f.author, f.topic, f.tags, f.entities, f.event_cluster, f.base_score,
+                    f.muse_scores, f.published_at, f.ingested_at, f.date,
+                    CASE WHEN f.channel='design' THEN {prefs.DESIGN_CATEGORY_SQL} END AS category,
+                    coalesce(u.seen_count,0) AS seen_count,
+                    coalesce(u.max_dwell_ms,0) AS max_dwell_ms
+             FROM feed_items f LEFT JOIN user_impressions u ON u.item_id=f.item_id
+             WHERE f.channel=? AND f.status='active'"""
+    if not include_seen:
+        sql += " AND coalesce(u.seen_count,0)=0"
+    excluded = json.dumps(list(exclude_ids)) if exclude_ids else None
+    if excluded:
+        sql += " AND f.item_id NOT IN (SELECT value FROM json_each(?))"
+    sql += " ORDER BY f.ingested_at DESC LIMIT ?"
+    args = []
+    branches = []
+    for name, size in windows.items():
+        branches.append(f"SELECT * FROM ({sql})")
+        args.append(name)
+        if excluded:
+            args.append(excluded)
+        args.append(size)
+    rows = c.execute(" UNION ALL ".join(branches), args).fetchall()
     if not rows:
         return {
             "channel": ch,
@@ -337,54 +399,48 @@ def rank_feed(
         }
 
     fb = prefs.feedback_from_db(c, now_utc)
+    rules = prefs.manual_rules(c)
     all_ids = [r["item_id"] for r in rows]
     states = prefs.get_item_states(c, item_ids=all_ids)
 
     unseen_cands: list[dict] = []
     seen_cands: list[dict] = []
-    total_unseen_eligible = 0
 
     for r in rows:
         iid = r["item_id"]
         st = states.get(iid) or {"vote": None, "fav": False, "rating": None, "reasons": [], "read": False, "comment": None}
-        # 用户已明确踩过 → 不再出现在推荐流
-        if st.get("vote") == "dislike":
+        if _blocked(st):
             continue
-        if st.get("rating") is not None and float(st["rating"]) <= 2:
+        tags = json.loads(r["tags"] or "[]")
+        cat = _design_category(r, tags, {"category": r["category"]})
+        if cat_filter and cat != cat_filter:
             continue
-        if cat_filter:
-            r_tags = json.loads(r["tags"] or "[]")
-            r_pay = json.loads(r["payload"] or "{}")
-            if _design_category(r, r_tags, r_pay) != cat_filter:
-                continue
-
         is_seen = int(r["seen_count"] or 0) > 0
-        if not is_seen:
-            total_unseen_eligible += 1
-        if iid in excl:
-            continue
-
-        final, kf, is_exp = _score_row(r, c, fb, now_utc)
-        if not is_seen:
-            item = _row_to_item(r, st, kf, final, explore=False, seen_replay=False)
-            item["_explore_cand"] = is_exp
-            unseen_cands.append(item)
-        elif include_seen:
-            # 遗珠回放略降权重，且优先未收藏过或高分内容
-            replay_score = final * (0.75 if st.get("vote") == "like" else 0.85)
-            item = _row_to_item(r, st, kf, replay_score, explore=False, seen_replay=True)
-            item["_explore_cand"] = False
-            seen_cands.append(item)
+        final, kf, is_exp = _score_row(r, c, fb, now_utc, rules, cat, tags)
+        if is_seen:
+            final *= 0.75 if st.get("vote") == "like" else 0.85
+        item = {key: r[key] for key in ("item_id", "channel", "source", "url", "author", "event_cluster")}
+        item.update(category=cat, score=round(final, 2), _explore_cand=is_exp and not is_seen,
+                    seen_replay=is_seen, state=st, row=r, kf=kf)
+        (seen_cands if is_seen else unseen_cands).append(item)
 
     picked = _interleave_and_diversify(unseen_cands, ch, limit)
     if len(picked) < limit and include_seen and seen_cands:
         need = limit - len(picked)
         picked.extend(_interleave_and_diversify(seen_cands, ch, need, previous=picked))
 
-    picked_unseen_ids = {x["item_id"] for x in picked if not x.get("seen_replay")}
-    picked_seen_ids = {x["item_id"] for x in picked if x.get("seen_replay")}
-    unseen_after_batch = max(0, len([x for x in unseen_cands if x["item_id"] not in picked_unseen_ids]))
-    seen_after_batch = max(0, len([x for x in seen_cands if x["item_id"] not in picked_seen_ids]))
+    seen_picked = sum(x["seen_replay"] for x in picked)
+    unseen_after_batch = len(unseen_cands) - (len(picked) - seen_picked)
+    seen_after_batch = len(seen_cands) - seen_picked
+    payloads = dict(c.execute(
+        "SELECT item_id,payload FROM feed_items WHERE item_id IN (SELECT value FROM json_each(?))",
+        (json.dumps([item["item_id"] for item in picked]),),
+    ))
+    picked = [
+        _row_to_item({**dict(item["row"]), "payload": payloads[item["item_id"]]}, item["state"],
+                     item["kf"], item["score"], item.get("explore", False), item["seen_replay"])
+        for item in picked if item["item_id"] in payloads
+    ]
 
     return {
         "channel": ch,

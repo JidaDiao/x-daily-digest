@@ -3,10 +3,10 @@
 - GitHub Trending / New Search（过滤无描述与刷星合集仓）
 - Hacker News Top + Show HN（官方 Firebase JSON API，并发抓取）
 - 官方一手 AI/工程 RSS（sources.yaml ai_feeds）
-- 93 站个人实践博客（并发抓源 + 条件缓存 + 主题相关性门控 + 每日严格精选 1 篇）
+- 93 站个人实践博客（并发抓源 + 条件缓存 + 主题相关性门控 + 每批至多 2 篇，每日不超过 6 篇）
 - linux.do RSS（保留并优雅跳过）
 
-默认零 LLM Token：输出标准 items-public-DATE.json 供 Muse 语义加工；
+默认零 LLM Token：输出标准 items-public-DATE[THH].json 供 Muse 语义加工；
 同时支持 --ingest-fallback 将确定性候选直接写入持久内容池 feed_items（本地 PREFS_DB 或 VPS /api/feed/ingest）。
 """
 from __future__ import annotations
@@ -14,13 +14,16 @@ from __future__ import annotations
 import argparse
 import concurrent.futures
 import datetime
-import glob
+from contextlib import closing
+import fcntl
 import html
 import json
 import math
 import os
 import re
+import sqlite3
 import sys
+import tempfile
 import time
 import urllib.error
 import urllib.parse
@@ -65,16 +68,21 @@ except ImportError:
                 return cand
         return Path("/srv/daily/etc/sources.yaml")
 
+sys.path.insert(0, str(portal_bin_dir()))
+import prefs  # noqa: E402
+
 SH = datetime.timezone(datetime.timedelta(hours=8))
 UA = "Mozilla/5.0 (X11; Linux x86_64) DiaoDaily/2.0 (+https://daily.jidadiao.fun)"
 VPS = os.environ.get("DAILY_VPS") or ""
 KEY = os.environ.get("DAILY_SSH_KEY", os.path.expanduser("~/.ssh/vps_jidadiao"))
 
-TOTAL = 30
+TOTAL = 40
 EXPLORE = 0.15
 PER_SRC = 10
-PER_SRC_CAP = {"blog": 1, "github": 10, "hn": 10, "ai": 8, "linuxdo": 5}
-BLOG_TOTAL = 1
+PER_SRC_CAP = {"blog": 2, "github": 14, "hn": 14, "ai": 12, "linuxdo": 5}
+BLOG_TOTAL = 2
+BLOG_DAILY_CAP = 6
+BLOG_SITE_COOLDOWN_DAYS = 7
 BLOG_MIN_RANK = 3.5
 
 BLOG_SKIP_RE = re.compile(r"/(?:privacy|editorial-policy|about|topics|tag|tags|archive|archives/?$)", re.I)
@@ -124,10 +132,13 @@ MAX_READ_BYTES = 2 * 1024 * 1024
 
 def get(url: str, accept: str = "*/*", tries: int = 2, timeout: int = 15, extra_headers: dict | None = None) -> str:
     last = None
-    headers = {"User-Agent": UA, "Accept": accept, **(extra_headers or {})}
+    headers = {"User-Agent": UA, "Accept": accept}
     for i in range(tries):
         try:
-            with urllib.request.urlopen(urllib.request.Request(url, headers=headers), timeout=timeout) as r:
+            request = urllib.request.Request(url, headers=headers)
+            for key, value in (extra_headers or {}).items():
+                request.add_unredirected_header(key, value)
+            with urllib.request.urlopen(request, timeout=timeout) as r:
                 return r.read(MAX_READ_BYTES).decode("utf-8", "replace")
         except Exception as e:
             last = e
@@ -137,26 +148,27 @@ def get(url: str, accept: str = "*/*", tries: int = 2, timeout: int = 15, extra_
     raise last
 
 
-def get_cached(url: str, cache: dict, accept: str = "*/*", timeout: int = 12) -> tuple[str | None, bool]:
+def get_cached(url: str, cache: dict, accept: str = "*/*", timeout: int = 12, cache_limit: int = 250_000) -> tuple[str | None, bool]:
     """支持 ETag / Last-Modified 条件请求；304 时直接返回缓存文本。"""
     entry = cache.get(url) or {}
     hdrs: dict[str, str] = {"User-Agent": UA, "Accept": accept}
-    if entry.get("etag"):
+    if entry.get("body") and entry.get("etag"):
         hdrs["If-None-Match"] = entry["etag"]
-    if entry.get("last_modified"):
+    if entry.get("body") and entry.get("last_modified"):
         hdrs["If-Modified-Since"] = entry["last_modified"]
     try:
         with urllib.request.urlopen(urllib.request.Request(url, headers=hdrs), timeout=timeout) as resp:
             body = resp.read(MAX_READ_BYTES).decode("utf-8", "replace")
             cache[url] = {
-                "etag": resp.headers.get("ETag") or entry.get("etag"),
-                "last_modified": resp.headers.get("Last-Modified") or entry.get("last_modified"),
-                "body": body if len(body) <= 250_000 else "",
+                "etag": resp.headers.get("ETag"),
+                "last_modified": resp.headers.get("Last-Modified"),
+                "body": body if len(body) <= cache_limit else "",
                 "at": int(time.time()),
             }
             return body, False
     except urllib.error.HTTPError as e:
         if e.code == 304 and entry.get("body"):
+            entry["at"] = int(time.time())
             return entry["body"], True
         raise
 
@@ -206,9 +218,12 @@ def gh_trending():
 
 
 def gh_search():
-    since = (datetime.date.today() - datetime.timedelta(days=7)).isoformat()
-    q = urllib.parse.quote(f"created:>{since} stars:>60")
-    d = json.loads(get(f"https://api.github.com/search/repositories?q={q}&sort=stars&order=desc&per_page=30", "application/vnd.github+json"))
+    since = (datetime.datetime.now(SH).date() - datetime.timedelta(days=7)).isoformat()
+    q = urllib.parse.quote(f"created:>{since} stars:>40")
+    token = os.environ.get("GITHUB_TOKEN")
+    headers = {"Authorization": f"Bearer {token}"} if token else {}
+    d = json.loads(get(f"https://api.github.com/search/repositories?q={q}&sort=stars&order=desc&per_page=60",
+                       "application/vnd.github+json", extra_headers=headers))
     out = []
     for r in d.get("items", []):
         desc = clean(r.get("description") or "", 300)
@@ -227,9 +242,9 @@ def gh_search():
 
 
 def hn():
-    """Hacker News Top 35 + Show HN 20，并发拉取高赞技术/产品/工具贴。"""
-    top_ids = json.loads(get("https://hacker-news.firebaseio.com/v0/topstories.json", timeout=12))[:35]
-    show_ids = json.loads(get("https://hacker-news.firebaseio.com/v0/showstories.json", timeout=12))[:20]
+    """Hacker News Top 80 + Show HN 40，并发拉取高赞技术/产品/工具贴。"""
+    top_ids = json.loads(get("https://hacker-news.firebaseio.com/v0/topstories.json", timeout=12))[:80]
+    show_ids = json.loads(get("https://hacker-news.firebaseio.com/v0/showstories.json", timeout=12))[:40]
     ids = list(dict.fromkeys(list(top_ids) + list(show_ids)))
     show_set = set(show_ids)
 
@@ -250,9 +265,9 @@ def hn():
             score_v = int(d.get("score") or 0)
             comms = int(d.get("descendants") or 0)
             is_show = d["id"] in show_set or title.lower().startswith("show hn:")
-            if not is_show and score_v < 110:
+            if not is_show and score_v < 80:
                 continue
-            if is_show and score_v < 45:
+            if is_show and score_v < 30:
                 continue
             if ANIME_RE.search(title) or (RUST_RE.search(title) and "rust" in title.lower()):
                 continue
@@ -281,13 +296,16 @@ def _load_sources_yaml() -> dict:
 
 
 def ai_release():
-    """官方一手 AI/工程源（近 7 天），独立于 93 站个人博客。"""
+    """官方一手 AI/工程源（近 10 天），独立于 93 站个人博客。"""
     y = _load_sources_yaml()
     feeds = y.get("ai_feeds") or []
     if not feeds:
         return []
     cutoff = datetime.datetime.now(datetime.timezone.utc) - datetime.timedelta(days=10)
     out = []
+
+    cache_path = os.path.join(HERE, "logs", "ai-cache.json")
+    cache = _load_feed_cache(cache_path)
 
     def fetch_feed(f: dict):
         fid = f.get("id") or "ai"
@@ -296,8 +314,9 @@ def ai_release():
         topics = f.get("topics") or ["ai"]
         rows = []
         try:
-            x = get(url, "application/rss+xml, application/atom+xml, application/xml", tries=1, timeout=12)
-            if x.lstrip().startswith("<!DOCTYPE html") or "<html" in x[:300].lower():
+            x, _ = get_cached(url, cache, "application/rss+xml, application/atom+xml, application/xml",
+                              timeout=12, cache_limit=MAX_READ_BYTES)
+            if not x or x.lstrip().startswith("<!DOCTYPE html") or "<html" in x[:300].lower():
                 return []
             root = ET.fromstring(x.lstrip("\ufeff").strip())
             for title, link, desc, body, pub, cats in _blog_entries(root):
@@ -314,11 +333,12 @@ def ai_release():
                 ))
         except Exception:
             return []
-        return rows[:3]
+        return rows[:4]
 
-    with concurrent.futures.ThreadPoolExecutor(max_workers=6) as ex:
+    with concurrent.futures.ThreadPoolExecutor(max_workers=8) as ex:
         for res in ex.map(fetch_feed, feeds):
             out.extend(res)
+    _save_feed_cache(cache_path, cache)
     return out
 
 
@@ -371,38 +391,6 @@ def _article_text(url: str) -> str:
     h = re.sub(r"(?is)<(script|style|nav|header|footer|aside)[^>]*>.*?</\1>", " ", h)
     m = re.search(r"(?is)<article[^>]*>(.*)</article>", h) or re.search(r"(?is)<main[^>]*>(.*)</main>", h)
     return m.group(1) if m else h
-
-
-def _blog_seen() -> set[str]:
-    """跨天去重：优先读本地 PREFS_DB feed_items，并兼容扫描 digests 历史 JSON。"""
-    seen: set[str] = set()
-    db_path = os.environ.get("PREFS_DB")
-    if db_path and os.path.isfile(db_path):
-        try:
-            pdir = str(portal_bin_dir())
-            if pdir not in sys.path:
-                sys.path.insert(0, pdir)
-            import prefs  # noqa
-            c = prefs.connect(db_path)
-            try:
-                rp = prefs.recent_pushed(c, days=30)
-                seen |= {u.rstrip("/") for u in rp.get("urls", ())}
-            finally:
-                c.close()
-        except Exception:
-            pass
-    today = datetime.datetime.now(SH).date().isoformat()
-    droot = str(digests_root())
-    for f in glob.glob(os.path.join(droot, "items-public-*.json")):
-        if today in f:
-            continue
-        try:
-            for i in json.load(open(f, encoding="utf-8")).get("items", []):
-                if i.get("source") == "blog":
-                    seen.add(i.get("url", "").rstrip("/"))
-        except Exception:
-            pass
-    return seen
 
 
 def _parse_dt(v: str) -> datetime.datetime | None:
@@ -515,6 +503,17 @@ def _blog_entries(root):
             )
 
 
+def _write_json(path: Path, doc: dict):
+    with tempfile.NamedTemporaryFile(mode="w", dir=path.parent, encoding="utf-8", delete=False) as tmp:
+        try:
+            json.dump(doc, tmp, ensure_ascii=False, indent=1)
+            tmp.close()
+            os.chmod(tmp.name, 0o644)
+            os.replace(tmp.name, path)
+        finally:
+            Path(tmp.name).unlink(missing_ok=True)
+
+
 def _load_feed_cache(path: str) -> dict:
     try:
         return json.load(open(path, encoding="utf-8"))
@@ -528,17 +527,13 @@ def _save_feed_cache(path: str, cache: dict):
         # 仅保留近 14 天缓存，避免无限膨胀
         cut = int(time.time()) - 14 * 86400
         trimmed = {k: v for k, v in cache.items() if (v.get("at") or 0) >= cut}
-        tmp = path + ".tmp"
-        with open(tmp, "w", encoding="utf-8") as f:
-            json.dump(trimmed, f, ensure_ascii=False)
-        os.replace(tmp, path)
+        _write_json(Path(path), trimmed)
     except Exception:
         pass
 
 
 def blog(debug: bool = False):
     """并发抓取 93 站白名单个人博客 + 条件缓存 + 相关性门控。"""
-    seen = _blog_seen()
     now_utc = datetime.datetime.now(datetime.timezone.utc)
     cutoff = now_utc - datetime.timedelta(days=BLOG_WINDOW_DAYS)
     cache_path = os.path.join(HERE, "logs", "feed-cache.json")
@@ -585,7 +580,7 @@ def blog(debug: bool = False):
                 if not slug:
                     continue
                 fetched = False
-                if idx < BLOG_FETCH_TOP and len(clean(body, 100000)) < BLOG_FETCH_MIN and link.rstrip("/") not in seen:
+                if idx < BLOG_FETCH_TOP and len(clean(body, 100000)) < BLOG_FETCH_MIN:
                     page = _article_text(link)
                     time.sleep(BLOG_FETCH_SLEEP)
                     if len(clean(page, 100000)) > len(clean(body, 100000)):
@@ -611,24 +606,23 @@ def blog(debug: bool = False):
                     kw["published_at"] = dt.isoformat()
                 elif pub:
                     kw["published_at"] = pub
-                cands.append((link.rstrip("/") in seen, it("blog", f"{fid}/{slug}", title, link, desc, tags, name, **kw)))
+                cands.append(it("blog", f"{fid}/{slug}", title, link, desc, tags, name, **kw))
             if not cands:
                 return None, f"{fid}:no-posts", {"site": fid, "latest": None}
-            fresh = [c for d, c in cands if not d]
-            best = max(fresh, key=lambda i: i["think_score"]) if fresh else None
+            best = max(cands, key=lambda i: i["think_score"])
             rep = {
                 "site": fid, "fetched": len(cands), "recent_180d": recent_n,
                 "pick": best and best["title"], "pick_score": best and best["think_score"], "why": best and best["think_why"],
             }
-            return best, None, rep
+            return cands, None, rep
         except Exception as e:
             return None, f"{fid}:{getattr(e, 'code', e)}", {"site": fid, "error": str(e)[:120]}
 
     out, errs, report = [], [], []
     with concurrent.futures.ThreadPoolExecutor(max_workers=10) as ex:
-        for best, err, rep in ex.map(process_site, _blog_feeds()):
-            if best:
-                out.append(best)
+        for candidates, err, rep in ex.map(process_site, _blog_feeds()):
+            if candidates:
+                out.extend(candidates)
             if err:
                 errs.append(err)
             if rep:
@@ -664,18 +658,17 @@ def ssh(cmd: str, stdin: str | None = None) -> tuple[str, str]:
     return out, err
 
 
+def _readonly_db(db):
+    conn = sqlite3.connect(Path(db).resolve().as_uri() + "?mode=ro", uri=True, timeout=10)
+    conn.row_factory = sqlite3.Row
+    return closing(conn)
+
+
 def profile() -> dict:
     db_path = os.environ.get("PREFS_DB")
     if db_path and os.path.isfile(db_path):
-        pdir = str(portal_bin_dir())
-        if pdir not in sys.path:
-            sys.path.insert(0, pdir)
-        import prefs  # noqa
-        c = prefs.connect(db_path)
-        try:
-            return prefs.profile(c).get("recommend", {})
-        finally:
-            c.close()
+        with _readonly_db(db_path) as conn:
+            return prefs.profile(conn).get("recommend", {})
     if not VPS:
         return {}
     out, _ = ssh('. /etc/daily/api.env; curl -s -m 20 -H "Authorization: Bearer $DAILY_API_TOKEN" http://127.0.0.1:9090/api/profile')
@@ -702,8 +695,89 @@ def popularity(i: dict) -> float:
     return min(v, 5000) / 5000 * 0.04
 
 
-def select_blog(items: list[dict], rec: dict) -> list[dict]:
-    """blog：每日严格精选 1 篇（BLOG_TOTAL=1），低于 BLOG_MIN_RANK 不硬凑。"""
+def _item_id(item: dict) -> str:
+    raw = str(item.get("item_id") or item.get("id") or "").strip()
+    src = item.get("source")
+    if src == "github" or raw.startswith(("github:", "gh:")):
+        repo = re.match(r"^https?://(?:www\.)?github\.com/([\w.-]+/[\w.-]+)/?(?:[?#]|$)",
+                        str(item.get("url") or ""), re.I)
+        if repo:
+            raw = "gh:repo/" + repo.group(1)
+        elif raw.startswith(("github:trending/", "github:new/")):
+            raw = "gh:repo/" + raw.split("/", 1)[1]
+    if raw and ":" not in raw and src:
+        raw = f"{src}:{raw}"
+    return re.sub(r"[^A-Za-z0-9._:/@#+-]", "-", raw)[:200]
+
+
+def _identity(item: dict):
+    iid = _item_id(item)
+    url = prefs.normalize_url(item.get("url") or "")
+    if iid.startswith("gh:repo/"):
+        iid = iid.lower()
+    if url.startswith("https://github.com/"):
+        url = url.lower()
+    return iid, url
+
+
+def _sites(item: dict) -> set[str]:
+    host, _ = prefs.design_url_parts(item.get("url"))
+    return {str(x).strip().casefold() for x in (host, item.get("author"), item.get("site")) if x}
+
+
+def _filter_history(by_src: dict, date: str, output: Path) -> int:
+    """先剔除 DB 和其他批次已占用的 ID、URL，返回今日剩余博客名额。"""
+    recent = {}
+    db = os.environ.get("PREFS_DB")
+    if db and Path(db).is_file():
+        with _readonly_db(db) as conn:
+            recent = prefs.recent_pushed(conn, days=14)
+    ids = {_identity({"item_id": x})[0] for x in recent.get("item_ids", ())}
+    urls = {_identity({"url": x})[1] for x in recent.get("urls", ())}
+    sites = set(recent.get("blog_recent_sites", ()))
+    used = recent.get("blog_today_count", 0)
+    today = datetime.date.fromisoformat(date)
+    for path in sorted(output.parent.glob("items-public-*.json"), reverse=True):
+        if path == output or ".status." in path.name:
+            continue
+        try:
+            day = datetime.date.fromisoformat(path.name[len("items-public-"):][:10])
+            if not 0 <= (today - day).days <= BLOG_SITE_COOLDOWN_DAYS:
+                continue
+            doc = json.loads(path.read_text(encoding="utf-8"))
+        except (OSError, ValueError) as exc:
+            print(f"skip history {path.name}: {exc}", file=sys.stderr)
+            continue
+        for item in (doc.get("items") if isinstance(doc, dict) else doc) or []:
+            if not isinstance(item, dict):
+                continue
+            iid, url = _identity(item)
+            if item.get("source") == "blog":
+                sites.update(_sites(item))
+                # 已入库或在多个文件里出现的同一篇只占用一个名额。
+                if day == today and iid not in ids and url not in urls:
+                    used += 1
+            if iid:
+                ids.add(iid)
+            if url:
+                urls.add(url)
+    for src, items in by_src.items():
+        fresh = []
+        for item in items:
+            iid, url = _identity(item)
+            if iid in ids or url in urls or (src == "blog" and sites & _sites(item)):
+                continue
+            fresh.append(item)
+            if iid:
+                ids.add(iid)
+            if url:
+                urls.add(url)
+        by_src[src] = fresh
+    return max(0, BLOG_DAILY_CAP - used)
+
+
+def select_blog(items: list[dict], rec: dict, limit: int = BLOG_TOTAL) -> list[dict]:
+    """通过质量门槛后优先近 30 天新文，同站至多 1 篇。"""
     ex, xp = rec.get("exploit", []), rec.get("explore", [])
     for i in items:
         s, why = score(i, ex)
@@ -711,22 +785,27 @@ def select_blog(items: list[dict], rec: dict) -> list[dict]:
         f = max(0.8, min(1.25, 1 + 0.1 * (s + 0.5 * xs)))
         i["blog_rank"] = round(i.get("think_score", 0) * f, 2)
         i["match"] = why or xwhy
-    best = {}
-    for i in items:
-        if i["blog_rank"] < BLOG_MIN_RANK:
+    cutoff = datetime.datetime.now(SH) - datetime.timedelta(days=30)
+
+    def order(item):
+        pub = _parse_dt(item.get("published_at"))
+        return (not pub or pub < cutoff, -item["blog_rank"])
+
+    out, sites = [], set()
+    for i in sorted(items, key=order):
+        if len(out) >= min(limit, BLOG_TOTAL):
+            break
+        if i["blog_rank"] < BLOG_MIN_RANK or sites & _sites(i):
             continue
-        k = i.get("site") or i["id"]
-        if k not in best or i["blog_rank"] > best[k]["blog_rank"]:
-            best[k] = i
-    out = sorted(best.values(), key=lambda i: -i["blog_rank"])[:BLOG_TOTAL]
-    for i in out:
+        sites.update(_sites(i))
         i["pick"] = "exploit"
+        out.append(i)
     return out
 
 
-def select(by_src: dict, rec: dict) -> list[dict]:
+def select(by_src: dict, rec: dict, blog_limit: int = BLOG_TOTAL) -> list[dict]:
     by_src = dict(by_src)
-    blogs = select_blog(by_src.pop("blog", []), rec)
+    blogs = select_blog(by_src.pop("blog", []), rec, blog_limit)
     return blogs + _select(by_src, rec, TOTAL - len(blogs))
 
 
@@ -862,15 +941,8 @@ def to_feed_items(items: list[dict], date: str) -> list[dict]:
             base += min(18.0, float(i["points"]) / 25.0)
         if i.get("stars_today"):
             base += min(18.0, float(i["stars_today"]) / 40.0)
-        raw_id = str(i.get("id") or "")
-        if src == "github":
-            m = re.match(r"^https?://github\.com/([\w.-]+/[\w.-]+)", str(i.get("url") or ""), re.I)
-            if m:
-                raw_id = f"gh:repo/{m.group(1)}"
-            elif raw_id.startswith(("github:trending/", "github:new/")):
-                raw_id = "gh:repo/" + raw_id.split("/", 1)[1]
         row = {
-            "item_id": re.sub(r"[^A-Za-z0-9._:/@#+-]", "-", raw_id)[:200],
+            "item_id": _item_id(i),
             "channel": ch,
             "source": src,
             "title": i["title"],
@@ -890,13 +962,9 @@ def to_feed_items(items: list[dict], date: str) -> list[dict]:
     return out
 
 
-def push(items: list[dict], date: str, ingest_fallback: bool = False):
+def push(items: list[dict], date: str, ingest_fallback: bool = False, batch: str | None = None):
     db_path = os.environ.get("PREFS_DB")
     if ingest_fallback and db_path:
-        pdir = str(portal_bin_dir())
-        if pdir not in sys.path:
-            sys.path.insert(0, pdir)
-        import prefs  # noqa
         c = prefs.connect(db_path)
         try:
             return json.dumps(prefs.ingest_feed_items(c, to_feed_items(items, date)), ensure_ascii=False)
@@ -910,8 +978,8 @@ def push(items: list[dict], date: str, ingest_fallback: bool = False):
         "source_type": i["source"], "action": "read", "item_id": i["id"][:200], "item_url": i["url"][:500],
         "title": i["title"], "topic": (i["match"] or [i["source"]])[0], "tags": i["tags"][:8],
         "author": i["author"] or None, "summary": i.get("summary") or None,
-        "meta": {"candidate": True, "weight_factor": 0, "pick": i["pick"], "date": date, "via": i.get("via", "")},
-        "dedup_key": f"{i['source']}:read:cand-{date}-{i['id'].split(':', 1)[1]}"[:240],
+        "meta": {"candidate": True, "weight_factor": 0, "pick": i["pick"], "date": date, "batch": batch, "via": i.get("via", "")},
+        "dedup_key": f"{i['source']}:read:cand-{batch or date}-{i['id'].split(':', 1)[1]}"[:240],
     } for i in items]
     for s in sig:
         if not s["author"]:
@@ -929,14 +997,35 @@ def push(items: list[dict], date: str, ingest_fallback: bool = False):
     return out.strip() or err.strip()
 
 
+def _batch_id(date, batch, now):
+    if batch is None:
+        return None
+    if batch == "auto":
+        return f"{date}T{now:%H}"
+    if batch.startswith(date):
+        batch = batch[len(date):]
+    if re.fullmatch(r"T?(?:[01][0-9]|2[0-3])", batch):
+        return date + "T" + batch.removeprefix("T")
+    if not re.fullmatch(r"-?[a-z][a-z0-9_-]{0,31}", batch):
+        raise ValueError("batch must be auto, HH, matching DATEThh or a short label such as am")
+    return date + "-" + batch.removeprefix("-")
+
+
 def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("--date")
+    ap.add_argument("--batch", help="auto 为上海小时批次，也可指定 THH、YYYY-MM-DDTHH 或 am/pm")
     ap.add_argument("--no-push", action="store_true")
     ap.add_argument("--ingest-fallback", action="store_true", help="直接作为兜底入库持久内容池 feed_items")
     ap.add_argument("--out-dir", default=str(digests_root()))
     a = ap.parse_args()
-    date = a.date or datetime.datetime.now(SH).date().isoformat()
+    now = datetime.datetime.now(SH)
+    try:
+        date = datetime.date.fromisoformat(a.date).isoformat() if a.date else now.date().isoformat()
+        batch = _batch_id(date, a.batch, now)
+    except ValueError as exc:
+        ap.error(str(exc))
+    path = Path(a.out_dir) / f"items-public-{batch or date}.json"
     by_src, status = {}, {}
     for name, fn in SOURCES.items():
         t = time.time()
@@ -958,20 +1047,30 @@ def main():
         rec, prof_ok = {}, False
         print("profile fail:", e, file=sys.stderr)
 
-    picked = select(by_src, rec)
-    for s in status:
-        status[s]["picked"] = sum(1 for i in picked if i["source"] == s)
-    doc = {
-        "date": date, "issue": f"社区精选 {date}", "source": "公开来源抓取",
-        "generated": datetime.datetime.now(SH).isoformat(timespec="seconds"),
-        "profile_used": prof_ok, "status": status, "items": picked,
-    }
-    os.makedirs(a.out_dir, exist_ok=True)
-    path = os.path.join(a.out_dir, f"items-public-{date}.json")
-    json.dump(doc, open(path, "w", encoding="utf-8"), ensure_ascii=False, indent=1)
-    res = "skipped (--no-push)" if a.no_push else (push(picked, date, ingest_fallback=a.ingest_fallback) if picked else "nothing")
+    # 选择和原子发布共用目录锁，重叠调度不会各自消费最后的名额。
+    path.parent.mkdir(parents=True, exist_ok=True)
+    fd = os.open(path.parent, os.O_RDONLY)
+    try:
+        fcntl.flock(fd, fcntl.LOCK_EX)
+        remaining = _filter_history(by_src, date, path)
+        picked = select(by_src, rec, remaining)
+        for s in status:
+            status[s]["picked"] = sum(1 for i in picked if i["source"] == s)
+        doc = {
+            "date": date, "issue": f"社区精选 {date}", "source": "公开来源抓取",
+            "generated": datetime.datetime.now(SH).isoformat(timespec="seconds"),
+            "profile_used": prof_ok, "status": status, "items": picked,
+        }
+        if batch:
+            doc["batch"] = batch
+        if picked or not path.exists():
+            _write_json(path, doc)
+    finally:
+        os.close(fd)
+    res = "skipped (--no-push)" if a.no_push else (
+        push(picked, date, ingest_fallback=a.ingest_fallback, batch=batch) if picked else "nothing")
     print(json.dumps({
-        "file": path, "profile_used": prof_ok, "total": len(picked),
+        "file": str(path), "profile_used": prof_ok, "total": len(picked),
         "blog_picked": status.get("blog", {}).get("picked", 0),
         "explore": sum(1 for i in picked if i["pick"] == "explore"),
         "status": status, "vps": res,

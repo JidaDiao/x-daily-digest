@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 """设计灵感 2.0 构建器（固定 10 条 / Web+macOS+App 自由配比 / 外置视频 / 30天冷却 / feed 导出）单测。"""
 import json
+import os
 import shutil
 import subprocess
 import sys
@@ -70,6 +71,83 @@ class DesignBuildTests(unittest.TestCase):
         ]
         p = subprocess.run(cmd, capture_output=True, text=True)
         return p, out_html
+
+    def test_batch_history_cooldown_limits_and_restart(self):
+        # 复制构建入口到临时目录，验证默认输出名不会污染真实历史或覆盖早批。
+        design = self.tmp / "design"
+        design.mkdir()
+        for name in ("build.py", "sources.yaml", "template.html"):
+            shutil.copy2(self.design_dir / name, design)
+        day = "2026-12-16"
+        history = design / "design-history.json"
+
+        def build(batch, size, broken=False):
+            blocks = self.tmp / f"{batch}-{size}"
+            blocks.mkdir(exist_ok=True)
+            cats = ["motion", "interaction", "layout", "card", "component", "card", "layout", "navigation"]
+            for i in range(size):
+                key = f"{batch}-{i}"
+                meta = {
+                    "name": key, "key": key, "kind": "Web", "focus": "交互" if i < 2 else "界面",
+                    "category": cats[i % len(cats)], "presentation": "media", "elements": ["el-" + key],
+                    "url": f"https://21st.dev/r/org/{key}" if not i else f"https://{key}.test/start",
+                    "ref_media": "https://img.test/sample.png",
+                    "params": ["圆角 12px", "内边距 16px"], "design_principle": "通过间距变化表达信息层次",
+                    "how": "点击卡片展开更多详细内容", "fresh": "通过平滑过渡保留当前位置",
+                }
+                if broken:
+                    meta.update(focus="界面", category="card")
+                    if i == 0:
+                        meta["url"] = "https://21st.dev/r/org/am-0/?utm_source=x"
+                    if i == 1:
+                        meta["url"] = "https://www.am-1.test/other"
+                    if i == 2:
+                        meta["key"] = "am-2"
+                    if i == 3:
+                        meta["elements"] = ["EL-AM-3"]
+                (blocks / f"{i}.html").write_text(f"<!--meta {json.dumps(meta)}-->")
+            return subprocess.run(
+                [sys.executable, str(design / "build.py"), day, "--blocks", str(blocks), "--batch", batch,
+                 "--export-feed", str(design / f"{batch}.json"), "--recommended", str(self.tmp / "none.md")],
+                capture_output=True, text=True, env={**os.environ, "PYTHONPATH": str(ROOT / "src")})
+
+        am = build("am", 5)
+        self.assertEqual(am.returncode, 0, am.stdout + am.stderr)
+        self.assertTrue((design / f"{day}-am.html").exists())
+        snapshot = history.read_bytes()
+        bad = build("pm", 4, broken=True)
+        self.assertNotEqual(bad.returncode, 0)
+        for needle in ["5–8", "focus", "category", "21st.dev/r/org/am-0", "am-1.test", "am-2", "el-am-3"]:
+            self.assertIn(needle, bad.stdout)
+        self.assertNotEqual(build("pm", 9).returncode, 0)
+        self.assertEqual(history.read_bytes(), snapshot)
+        for batch, size in (("pm", 8), ("pm", 7), ("am", 5)):
+            result = build(batch, size)
+            self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+            items = json.loads((design / f"{batch}.json").read_text())["items"]
+            self.assertEqual(len(items), size)
+            self.assertEqual({x["payload"]["batch"] for x in items}, {batch})
+        entries = json.loads(history.read_text())["entries"]
+        self.assertEqual([(e["batch"], len(e["sites"])) for e in entries], [("am", 5), ("pm", 7)])
+        self.assertTrue((design / f"{day}-pm.html").exists())
+        self.assertFalse((design / f"{day}.html").exists())
+        history.write_text("{")
+        self.assertNotEqual(build("pm", 7).returncode, 0)
+        self.assertEqual(history.read_text(), "{")
+
+    def test_stage_batch_isolation(self):
+        tools = self.tmp / "tools"
+        tools.mkdir()
+        stage = shutil.copy2(self.design_dir / "tools" / "stage.py", tools)
+
+        def run(*args):
+            return subprocess.check_output([sys.executable, stage, "2026-12-16", *args], text=True).strip()
+
+        self.assertEqual(run("--batch", "am", "done", "pick", "ready"), "ok pick")
+        self.assertEqual(run("next", "--batch", "am"), "assets")
+        self.assertEqual(run("next", "--batch", "pm"), "pick")
+        self.assertEqual(run("next"), "pick")
+        self.assertEqual(json.loads(run("show", "--batch", "am"))["pick"]["note"], "ready")
 
     def test_v4_10_items_free_mix_and_export_feed(self):
         # 5 Web + 3 macOS + 2 App = 10 条（打破旧 Web4+App4 限制）

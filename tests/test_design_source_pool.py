@@ -72,6 +72,32 @@ class PoolTests(unittest.TestCase):
             self.assertEqual(prefs.is_directory_homepage_url(url), row["source_type"] == "directory", url)
         self.assertTrue(all(prefs.directory_host("https://" + u) for u in required[:16]))
 
+    def test_same_day_batch_sums_then_db_overlay(self):
+        day = "2026-12-16"
+        entries = [
+            {"date": day, "batch": "am", "sites": ["21st.dev/r/obsolete"]},
+            {"date": day, "batch": "am", "sites": ["21st.dev/r/a", "21st.dev/r/b"], "categories": ["card", "motion"]},
+            {"date": day, "batch": "pm", "sites": ["21st.dev/r/c"], "categories": ["motion"]},
+        ]
+        self.history.write_text(json.dumps({"entries": entries}))
+        prefs.ingest_feed_items(self.db_conn, [
+            {"date": day, "channel": "design", "title": "Sample " + x, "category": "motion",
+             "url": f"https://21st.dev/r/{x}"} for x in ("a", "b")
+        ])
+        plan = fetch_pool.recommend_candidates(day, str(self.db), self.history, batch="pm", target=6)
+        self.assertEqual(plan["source_quotas"]["21st.dev"]["daily_used"], 3)
+        self.assertEqual(plan["today_category_counts"]["motion"], 2)
+        self.assertEqual(len(plan["suggested_slots"]), 6)
+        self.assertNotIn("motion", plan["underrepresented_categories"][:6])
+        self.assertTrue(all(s["category"] not in ("card", "motion") for s in plan["suggested_slots"]))
+        tomorrow = fetch_pool.recommend_candidates("2026-12-17", str(self.db), self.history, batch="am")
+        self.assertEqual(tomorrow["source_quotas"]["21st.dev"]["excluded_reason"], "weekly_limit")
+        self.assertEqual(tomorrow["recent_category_counts"]["motion"], 2)
+        self.assertEqual(len(tomorrow["suggested_slots"]), 7)
+        self.assertLessEqual(sum(s["collab_strategy"] == "dual_bakeoff" for s in tomorrow["suggested_slots"]), 1)
+        self.assertEqual(tomorrow["category_quota"]["min_distinct"], 4)
+        self.assertEqual(tomorrow["category_quota"]["max_per_category"], 2)
+
     def test_calendar_boundaries_and_archive_db_overlap(self):
         entries = [
             {"date": "2026-11-13", "sites": ["linear.app"]},
@@ -90,7 +116,7 @@ class PoolTests(unittest.TestCase):
         self.assertIsNone(q["Linear"]["excluded_reason"])
         self.assertEqual(q["Raycast"]["excluded_reason"], "cooldown")
         self.assertEqual(q["21st.dev"]["weekly_used"], 2)
-        self.assertEqual(q["21st.dev"]["excluded_reason"], "weekly_limit")
+        self.assertIsNone(q["21st.dev"]["excluded_reason"])
         self.assertEqual(q["Refero"]["weekly_used"], 1)
         self.assertIsNone(q["Refero"]["excluded_reason"])
         self.assertEqual(q["Mobbin"]["weekly_used"], 2)
@@ -108,13 +134,13 @@ class PoolTests(unittest.TestCase):
         with mock.patch.object(prefs, "connect", side_effect=AssertionError("不得初始化数据库")):
             r = self.plan()
         q = r["source_quotas"]
-        self.assertEqual(q["Mobbin"]["weekly_limit"], 4)
-        self.assertEqual(q["Mobbin"]["daily_limit"], 2)
-        self.assertEqual(q["Mobbin"]["selected"], 2)
+        self.assertEqual(q["Mobbin"]["weekly_limit"], 6)
+        self.assertEqual(q["Mobbin"]["daily_limit"], 3)
+        self.assertEqual(q["Mobbin"]["selected"], 3)
         self.assertEqual(r["candidates_by_category"]["component"][0]["name"], "Mobbin")
         self.assertEqual(q["Linear"]["weekly_limit"], 1)
         self.assertEqual(q["21st.dev"]["preference_score"], 0)
-        self.assertEqual(q["21st.dev"]["weekly_limit"], 2)
+        self.assertEqual(q["21st.dev"]["weekly_limit"], 3)
         self.assertEqual(len(r["poor_repro_rework"]), 2)
         self.assertLess(q["Refero"]["preference_score"], 0)
         self.assertEqual(q["Refero"]["weekly_limit"], 1)
@@ -123,7 +149,7 @@ class PoolTests(unittest.TestCase):
         self.signal("mute", "Recent.design", "unvote")
         r = self.plan(entries=[{"date": "2026-12-14", "sites": ["mobbin.com/screens/a"]},
                                 {"date": "2026-12-12", "sites": ["mobbin.com/screens/b", "mobbin.com/screens/c"]}])
-        self.assertEqual(r["source_quotas"]["Mobbin"]["selected"], 1)
+        self.assertEqual(r["source_quotas"]["Mobbin"]["selected"], 2)
         self.assertIsNone(r["source_quotas"]["Recent.design"]["excluded_reason"])
 
     def test_category_tags_blacklist_and_infeasible_quota(self):
@@ -153,12 +179,12 @@ class PoolTests(unittest.TestCase):
             if not offset:
                 self.assertEqual(slots, self.plan(date, entries)["suggested_slots"])
             leads = [slot["sample_sources"][0] for slot in slots]
-            self.assertEqual(len(slots), 10)
-            self.assertEqual(len({urlsplit(c["url"]).hostname for c in leads}), 10)
+            self.assertEqual(len(slots), 14)
+            self.assertEqual(len({urlsplit(c["url"]).hostname for c in leads}), 14)
             self.assertLessEqual(max(Counter(c["group"] for c in leads).values()), 3)
             self.assertGreaterEqual(len({s["category"] for s in slots}), 5)
-            self.assertGreaterEqual(sum(s["exploration"] for s in slots), 3)
-            self.assertGreaterEqual(sum(s["repro_required"] for s in slots), 6)
+            self.assertGreaterEqual(sum(s["exploration"] for s in slots), 2)
+            self.assertGreaterEqual(sum(s["repro_required"] for s in slots), 4)
             for slot, lead in zip(slots, leads):
                 self.assertEqual(slot["source_type"], lead["source_type"])
                 self.assertEqual(slot["repro_required"], slot["capture_mode"] in ("hybrid", "demo"))

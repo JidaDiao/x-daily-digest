@@ -23,8 +23,8 @@ except ImportError:
     import learning
 
 SH = datetime.timezone(datetime.timedelta(hours=8))
-DEFAULT_DAILY_BUDGET = max(1, int(os.environ.get("DAILY_GROK_BUDGET", "25") or 25))
-P0_RESERVED_CALLS = 5
+DEFAULT_DAILY_BUDGET = max(1, int(os.environ.get("DAILY_GROK_BUDGET", "40") or 40))
+P0_RESERVED_CALLS = 8
 SHORT_COOLDOWN_SECONDS = 2 * 3600
 PROBE_LEASE_SECONDS = 600
 
@@ -70,7 +70,7 @@ CREATE TABLE IF NOT EXISTS collab_provider_state (
   probe_started_at     TEXT,
   budget_date          TEXT,
   daily_calls          INTEGER NOT NULL DEFAULT 0,
-  daily_budget         INTEGER NOT NULL DEFAULT 25,
+  daily_budget         INTEGER NOT NULL DEFAULT 40,
   last_ok_at           TEXT,
   last_error           TEXT,
   updated_at           TEXT NOT NULL
@@ -257,6 +257,9 @@ def _apply_time_rollover(rec: dict, now_dt: datetime.datetime, budget: int | Non
         rec["budget_date"] = today
         rec["daily_calls"] = 0
         changed = True
+    # 旧默认值随首次写操作平滑升级，保留自定义配额和显式的 25。
+    if budget is None and rec.get("daily_budget") == 25 and os.environ.get("DAILY_GROK_BUDGET") != "25":
+        budget = DEFAULT_DAILY_BUDGET
     if budget is not None:
         nb = max(1, int(budget))
         if rec.get("daily_budget") != nb:

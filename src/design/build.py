@@ -5,6 +5,7 @@
   python3 build.py 2026-12-10 [--allow-short] [--blocks DIR] [--out FILE] [--export-feed FILE] [--check]
 
 规则分层（向后兼容旧日期页面）：
+- --batch am/pm：v5 早晚独立构建，每批 5–8 条，交互/界面各 ≥2，兼具 ≤2；
 - date < 2026-11-01：旧 4 条规则（Web>=2, App>=2）
 - 2026-11-01 <= date < 2026-12-10：8 条规则（Web=4, App=4，交互>=4，界面>=3）
 - date >= 2026-12-10（设计灵感 2.0）：
@@ -19,6 +20,7 @@ from __future__ import annotations
 import argparse
 import base64
 import datetime as _dt
+import fcntl
 import glob
 import json
 import mimetypes
@@ -33,6 +35,7 @@ SCRIPT_DIR = os.path.dirname(os.path.abspath(__file__))
 
 ap = argparse.ArgumentParser()
 ap.add_argument("date", nargs="?", default="2026-10-13")
+ap.add_argument("--batch", help="批次标识，如 am 或 pm")
 ap.add_argument("--allow-short", action="store_true")
 ap.add_argument("--blocks", default=None)
 ap.add_argument("--out")
@@ -53,9 +56,22 @@ A.history = os.path.abspath(A.history) if A.history is not None else os.path.joi
 os.chdir(SCRIPT_DIR)
 
 date = A.date
+if A.batch is not None:
+    if not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9_-]{0,31}", A.batch):
+        ap.error("batch 必须是 1–32 位字母、数字、下划线或短横线")
+    try:
+        _dt.date.fromisoformat(date)
+    except ValueError:
+        ap.error("date 必须为 YYYY-MM-DD")
+    import yaml
+    with open("sources.yaml", encoding="utf-8") as cfg_file:
+        config = yaml.safe_load(cfg_file)
+    category_quota = config["category_quota"]
+    A.allow_short = False
+DEFAULT_OUT = f"{date}-{A.batch}.html" if A.batch else f"{date}.html"
 IS_V3 = "2026-11-01" <= date < "2026-12-10"
-IS_V4 = date >= "2026-12-10"
-IS_V5 = date >= "2026-12-12"
+IS_V4 = bool(A.batch) or date >= "2026-12-10"
+IS_V5 = bool(A.batch) or date >= "2026-12-12"
 if IS_V5:
     sys.path.insert(0, os.path.dirname(SCRIPT_DIR))
     from dd_common.paths import portal_bin_dir
@@ -233,7 +249,11 @@ else:
 
     if IS_V4:
         total_n = len(blocks)
-        if total_n > 10:
+        if A.batch:
+            low, high = config["batch_min"], config["batch_max"]
+            if not low <= total_n <= high:
+                ERR.append(f"批次 {A.batch} 共 {total_n} 条，需要 {low}–{high} 条")
+        elif total_n > 10:
             ERR.append(f"本期共 {total_n} 条，设计灵感 2.0 固定 10 条（Web/macOS/App 比例不限），多出来的移走")
         elif total_n < 10:
             msg = f"本期 {total_n}/10 条（Web={w} macOS={mac} App={a}），设计灵感 2.0 固定 10 条"
@@ -276,10 +296,11 @@ else:
     if both > max_both:
         ERR.append(f"兼具 {both} 条，最多允许 {max_both} 条")
     need = []
-    if ix < 4:
-        need.append(f"交互 {ix}/4")
-    if ui < 3:
-        need.append(f"界面 {ui}/3")
+    min_ix, min_ui = (2, 2) if A.batch else (4, 3)
+    if ix < min_ix:
+        need.append(f"交互 {ix}/{min_ix}")
+    if ui < min_ui:
+        need.append(f"界面 {ui}/{min_ui}")
     if need and not (A.allow_short and short):
         ERR.append("focus 覆盖不够：" + "；".join(need))
     elif need:
@@ -371,17 +392,22 @@ else:
 
     if IS_V5 and cat_hist:
         c_errs = []
-        if len(cat_hist) < 5:
-            c_errs.append(f"仅覆盖 {len(cat_hist)}/5 个不同 category（当前：{sorted(cat_hist.keys())}）")
-        over = {ck: cv for ck, cv in cat_hist.items() if cv > 3}
+        distinct = category_quota["batch_min_distinct"] if A.batch else 5
+        cap = category_quota["batch_max_per_category"] if A.batch else 3
+        if len(cat_hist) < distinct:
+            c_errs.append(f"仅覆盖 {len(cat_hist)}/{distinct} 个不同 category（当前：{sorted(cat_hist.keys())}）")
+        over = {ck: cv for ck, cv in cat_hist.items() if cv > cap}
         if over:
-            c_errs.append(f"单个 category 超过 3 条上限：{over}")
+            c_errs.append(f"单个 category 超过 {cap} 条上限：{over}")
         if c_errs:
             if strict_v5_mode:
                 ERR.append("v5 品类均衡未通过：" + "；".join(c_errs))
             else:
                 WARN.append("v5 品类均衡暂放行（--allow-short）：" + "；".join(c_errs))
 
+    # 历史校验与写回共用目录锁。即使早晚批同时构建，也不会读到同一份旧快照。
+    history_fd = os.open(os.path.dirname(A.history), os.O_RDONLY)
+    fcntl.flock(history_fd, fcntl.LOCK_EX)
     # 30 天（v4）/ 上一期（v3）去重
     psites, pel = set(), set()
     if os.path.exists(A.history):
@@ -389,7 +415,11 @@ else:
             hist = json.load(open(A.history, encoding="utf-8"))
             d0 = _dt.date.fromisoformat(date)
             cutoff = (d0 - _dt.timedelta(days=COOLDOWN_DAYS)).isoformat()
-            ents = [row for row in (hist.get("entries") or []) if row.get("date") and cutoff <= row["date"] < date]
+            ents = [
+                row for row in hist.get("entries") or []
+                if row.get("date") and (cutoff <= row["date"] < date or
+                                        (row["date"] == date and (row.get("batch") or None) != A.batch))
+            ]
             if not IS_V4 and ents:
                 ents = [max(ents, key=lambda r: r["date"])]
             for row in ents:
@@ -398,9 +428,9 @@ else:
                     if IS_V5 and "." in site:
                         site = site_of(site, site if "://" in site else "https://" + site)
                     psites.add(site)
-                pel |= {str(x).lower() for x in (row.get("elements") or [])}
-        except Exception:
-            pass
+                pel |= {str(x).strip().lower() for x in (row.get("elements") or [])}
+        except (OSError, ValueError, AttributeError, TypeError) as exc:
+            ERR.append(f"冷却历史读取失败，保留原文件：{exc}")
     # 兼容旧 recommended.md + blocks/_archive/（v4 按 30 天窗口读取）
     rec = open(A.recommended, encoding="utf-8").read() if os.path.exists(A.recommended) else ""
     rows = re.findall(r"^\|\s*(\d{4}-\d\d-\d\d)\s*\|\s*([^|]+?)\s*\|\s*(\S+)\s*\|", rec, re.M)
@@ -431,10 +461,12 @@ else:
         st = site_of(m.get("name", ""), m.get("url", ""))
         if st in psites:
             ERR.append(f"{f}: 站点/App「{st}」在冷却期（{COOLDOWN_DAYS} 天）内刚用过，换一个")
-        cur_els = {str(x).lower() for x in (m.get("elements", []) + [m.get("key")]) if x}
+        cur_els = {str(x).strip().lower() for x in (m.get("elements", []) + [m.get("key")]) if x}
         dup = cur_els & pel
         if dup:
             ERR.append(f"{f}: 元素 {sorted(dup)} 在冷却期内用过")
+        if A.batch:
+            pel.update(cur_els)
 
     ss = [site_of(m.get("name", ""), m.get("url", "")) for _, _, m in blocks]
     for x in set(ss):
@@ -623,7 +655,7 @@ if ERR:
 
 cards = [re.sub(r'poster="inline:([^"]+)"', lambda m: 'poster="' + b64(m.group(1)) + '"', c) for c in cards]
 shortnote = ""
-if (IS_V3 or IS_V4) and len(blocks) < TARGET_COUNT:
+if not A.batch and (IS_V3 or IS_V4) and len(blocks) < TARGET_COUNT:
     rs = [m.get("short_reason") for _, _, m in blocks if m.get("short_reason")]
     if os.path.exists(os.path.join(A.blocks, "_short.json")):
         rs.append(json.load(open(os.path.join(A.blocks, "_short.json"))).get("short_reason"))
@@ -654,7 +686,7 @@ bad = _ENTITY_RE.findall(t)
 if bad:
     ERR.append(f"渲染产物含 HTML 实体（会被连接器还原）：{sorted(set(bad))}")
     die()
-out = A.out or os.path.abspath(f"{date}.html")
+out = A.out or os.path.abspath(DEFAULT_OUT)
 out_tmp = f"{out}.tmp.{os.getpid()}"
 with open(out_tmp, "w", encoding="utf-8") as of:
     of.write(t)
@@ -665,28 +697,10 @@ print(f"[build] {out} {len(t)} bytes, {len(blocks)} blocks；html+外置素材�
 for x in WARN:
     print("  ⚠", x)
 
-# 记录冷却历史（正式输出、--record-history 或 --export-feed 时记录）
-should_record = A.record_history or bool(A.export_feed) or (os.path.abspath(out) == os.path.abspath(f"{date}.html"))
-if should_record and not ERR:
-    hist_data = {"entries": []}
-    if os.path.exists(A.history):
-        try:
-            with open(A.history, encoding="utf-8") as hf:
-                hist_data = json.load(hf)
-        except Exception:
-            pass
-    ents = [e for e in hist_data.get("entries", []) if e.get("date") != date]
-    ents.append({
-        "date": date,
-        "sites": [site_of(m.get("name", ""), m.get("url", "")) for _, _, m in blocks],
-        "elements": sorted({str(x).lower() for _, _, m in blocks for x in (m.get("elements", []) + [m.get("key")]) if x}),
-        "categories": [str(m.get("category")).strip().lower() for _, _, m in blocks if m.get("category")],
-    })
-    ents.sort(key=lambda e: e.get("date") or "")
-    htmp = f"{A.history}.tmp.{os.getpid()}"
-    with open(htmp, "w", encoding="utf-8") as hf:
-        hf.write(json.dumps({"entries": ents[-60:]}, ensure_ascii=False, indent=2) + "\n")
-    os.replace(htmp, A.history)
+if A.check:
+    check = subprocess.run([sys.executable, "tools/check.py", out])
+    if check.returncode:
+        sys.exit(check.returncode)
 
 if A.export_feed:
     feed_items = []
@@ -703,6 +717,8 @@ if A.export_feed:
             "code": code,
             "ref": m.get("ref") or "原站",
         }
+        if A.batch:
+            payload["batch"] = A.batch
         # 向后兼容透传 Design Vault 检索语义、展示保真配置与双模型溯源字段
         for opt_k in (
             "category", "patterns", "use_cases", "aesthetic",
@@ -766,6 +782,26 @@ if A.export_feed:
     os.replace(ftmp, A.export_feed)
     print(f"[build] 已导出 feed 载荷 → {A.export_feed} ({len(feed_items)} 条)")
 
-if A.check:
-    r = subprocess.run([sys.executable, "tools/check.py", out])
-    sys.exit(r.returncode)
+# 构建或检查失败不消耗配额，重跑仅替换原日期、批次。
+should_record = A.record_history or bool(A.export_feed) or os.path.abspath(out) == os.path.abspath(DEFAULT_OUT)
+if should_record and not ERR:
+    hist_data = {"entries": []}
+    if os.path.exists(A.history):
+        with open(A.history, encoding="utf-8") as hf:
+            hist_data = json.load(hf)
+    ents = [e for e in hist_data.get("entries", [])
+            if (e.get("date"), e.get("batch") or None) != (date, A.batch)]
+    ents.append({
+        "date": date, "batch": A.batch,
+        "sites": [site_of(m.get("name", ""), m.get("url", "")) for _, _, m in blocks],
+        "elements": sorted({str(x).strip().lower() for _, _, m in blocks for x in (m.get("elements", []) + [m.get("key")]) if x}),
+        "categories": [str(m.get("category")).strip().lower() for _, _, m in blocks if m.get("category")],
+    })
+    ents.sort(key=lambda e: (e.get("date") or "", e.get("batch") or ""))
+    htmp = f"{A.history}.tmp.{os.getpid()}"
+    with open(htmp, "w", encoding="utf-8") as hf:
+        hf.write(json.dumps({"entries": ents[-120:]}, ensure_ascii=False, indent=2) + "\n")
+    os.replace(htmp, A.history)
+
+if IS_V3 or IS_V4:
+    os.close(history_fd)

@@ -1,10 +1,10 @@
 #!/usr/bin/env python3
-"""DiaoDaily 叼报 · 偏好库与持久内容池 (Schema v6).
+"""DiaoDaily 叼报 · 偏好库与持久内容池 (Schema v7).
 
 SQLite at /srv/daily/data/prefs.db (可通过 PREFS_DB 环境变量覆盖).
 Stdlib only.
 - signals: append-only 用户显式/隐式反馈流水（带 sig_noupd 防改触发器）
-- feed_items: 持久内容池（资讯 / 每日精选博客 / 10条设计灵感），支持随时打开刷屏
+- feed_items: 持久内容池（资讯 / 精选博客 / 早晚两批设计灵感），支持随时打开刷屏
 - user_impressions: 每条内容的曝光、停留时长、划走/互动状态（取代按天打卡）
 - weekly_themes: 每周设计主题皮肤包（稳定主骨架 + 收藏元素换装）
 - memories / key_overrides / items: 偏好记忆、人工规则与全文索引
@@ -96,6 +96,14 @@ SIGCOLS = """
     ",".join(f"'{x}'" for x in ACTIONS),
 )
 
+# 分类在写入时提取并建索引。探测按索引读取，避免加载包含视频和 demo 的 payload。
+DESIGN_CATEGORY_SQL = "CASE WHEN json_valid(payload) THEN json_extract(payload,'$.category') END"
+FEED_INDEXES = f"""
+CREATE INDEX IF NOT EXISTS fi_chan_stat_ing ON feed_items(channel, status, ingested_at DESC);
+CREATE INDEX IF NOT EXISTS fi_design_category ON feed_items(status, ingested_at DESC, item_id, {DESIGN_CATEGORY_SQL})
+ WHERE channel='design';
+"""
+
 SCHEMA = """
 PRAGMA journal_mode=WAL;
 CREATE TABLE IF NOT EXISTS signals(%SIGCOLS%);
@@ -147,6 +155,7 @@ CREATE TABLE IF NOT EXISTS feed_items(
  date TEXT,
  status TEXT NOT NULL DEFAULT 'active' CHECK(status IN ('active','filtered','archived')));
 CREATE INDEX IF NOT EXISTS fi_chan_stat ON feed_items(channel, status, date);
+%FEED_INDEXES%
 CREATE INDEX IF NOT EXISTS fi_url ON feed_items(url_norm);
 CREATE INDEX IF NOT EXISTS fi_cluster ON feed_items(event_cluster);
 
@@ -183,7 +192,7 @@ CREATE TRIGGER IF NOT EXISTS i_ai AFTER INSERT ON items BEGIN INSERT INTO items_
 CREATE TRIGGER IF NOT EXISTS i_ad AFTER DELETE ON items BEGIN INSERT INTO items_fts(items_fts,rowid,title,summary,tags) VALUES('delete',old.rowid,old.title,old.summary,old.tags); END;
 CREATE TRIGGER IF NOT EXISTS i_au AFTER UPDATE ON items BEGIN INSERT INTO items_fts(items_fts,rowid,title,summary,tags) VALUES('delete',old.rowid,old.title,old.summary,old.tags); INSERT INTO items_fts(rowid,title,summary,tags) VALUES(new.rowid,new.title,new.summary,new.tags); END;
 CREATE TRIGGER IF NOT EXISTS sig_noupd BEFORE UPDATE ON signals BEGIN SELECT RAISE(ABORT,'signals is append-only'); END;
-""".replace("%SIGCOLS%", SIGCOLS)
+""".replace("%SIGCOLS%", SIGCOLS).replace("%FEED_INDEXES%", FEED_INDEXES)
 
 
 def now():
@@ -258,8 +267,9 @@ def migrate(c):
             c.execute(f"ALTER TABLE memories ADD COLUMN {col}")
     c.execute("UPDATE memories SET valid_from=coalesce(first_seen,last_seen) WHERE valid_from IS NULL")
     c.executescript(
-        """CREATE INDEX IF NOT EXISTS sig_ts ON signals(ts);
+        FEED_INDEXES + """CREATE INDEX IF NOT EXISTS sig_ts ON signals(ts);
         CREATE INDEX IF NOT EXISTS sig_item ON signals(item_id);
+        CREATE INDEX IF NOT EXISTS sig_learning_occ ON signals(coalesce(occurred_at,ts),id) WHERE action<>'read';
         CREATE INDEX IF NOT EXISTS sig_occ ON signals(occurred_at);
         CREATE INDEX IF NOT EXISTS sig_src ON signals(source_type, action);
         CREATE TRIGGER IF NOT EXISTS sig_noupd BEFORE UPDATE ON signals BEGIN SELECT RAISE(ABORT,'signals is append-only'); END;"""
@@ -1159,28 +1169,48 @@ def ingest_feed_items(c, items: list[dict], commit: bool = True, strict_design: 
 
 def recent_pushed(c, days: int = 14) -> dict:
     """从持久内容池读取近 N 天已入库 URL 与事件聚类，供上游采集/打分去重。"""
-    cutoff = (datetime.datetime.now(datetime.timezone.utc) - datetime.timedelta(days=days)).strftime("%Y-%m-%dT%H:%M:%SZ")
-    urls, clusters, ids = set(), set(), set()
+    current = datetime.datetime.now(SH)
+    midnight = current.replace(hour=0, minute=0, second=0, microsecond=0)
+
+    def utc(d):
+        return d.astimezone(datetime.timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+
+    cutoff = utc(current - datetime.timedelta(days=days))
+    week = utc(current - datetime.timedelta(days=7))
+    start, end = utc(midnight), utc(midnight + datetime.timedelta(days=1))
+    urls, clusters, ids, sites = set(), set(), set(), set()
+    today_count = 0
     for r in c.execute(
-        "SELECT item_id, url_norm, event_cluster FROM feed_items WHERE ingested_at>=? AND status='active'",
-        (cutoff,),
+        "SELECT channel, item_id, url_norm, url, author, event_cluster, ingested_at FROM feed_items "
+        "WHERE channel IN ('news','blog','design') AND status='active' AND ingested_at>=?",
+        (min(cutoff, week),),
     ):
+        ts = r["ingested_at"]
+        if r["channel"] == "blog" and ts >= week:
+            today_count += int(start <= ts < end)
+            host, _ = design_url_parts(r["url_norm"] or r["url"])
+            sites.update(x for x in (host, (r["author"] or "").strip().casefold()) if x)
+        if ts < cutoff:
+            continue
         ids.add(r["item_id"])
         if r["url_norm"]:
             urls.add(r["url_norm"])
         if r["event_cluster"]:
             clusters.add(r["event_cluster"].lower())
-    return {"item_ids": ids, "urls": urls, "clusters": clusters}
+    return {"item_ids": ids, "urls": urls, "clusters": clusters,
+            "blog_today_count": today_count, "blog_recent_sites": sites}
 
 
-def get_item_states(c, item_ids: list[str] | None = None, date: str | None = None, source_type: str | None = None) -> dict:
+def get_item_states(c, item_ids: list[str] | None = None, date: str | None = None,
+                    source_type: str | None = None, *, votes_only: bool = False) -> dict:
     """按时间顺序归并获取当前用户状态 {item_id: {vote, fav, rating, reasons, vote_reasons, rate_reasons, read, comment}}。"""
     sql = "SELECT item_id, action, value, meta FROM signals WHERE item_id IS NOT NULL AND coalesce(json_extract(meta,'$.test'),0)=0"
     args: list = []
+    if votes_only:
+        sql += " AND action IN ('like','dislike','rate','unvote')"
     if item_ids:
-        ph = ",".join("?" for _ in item_ids)
-        sql += f" AND item_id IN ({ph})"
-        args.extend(item_ids)
+        sql += " AND item_id IN (SELECT value FROM json_each(?))"
+        args.append(json.dumps(item_ids))
     if date:
         sql += " AND json_extract(meta,'$.date')=?"
         args.append(date)
@@ -1769,9 +1799,11 @@ def _cut(asof):
     return (asof.astimezone(datetime.timezone.utc) + datetime.timedelta(seconds=1)).strftime("%Y-%m-%dT%H:%M:%S")
 
 
-def _collapsed_signals(c, asof):
+def _collapsed_signals(c, asof, *, feedback_only=False):
+    # read（含公开源候选）不参与 learning.signal_event，也不会撤销快划或显式投票。
+    where = "action<>'read' AND " if feedback_only else ""
     return learning.collapse_vote_signals(c.execute(
-        "SELECT * FROM signals WHERE coalesce(occurred_at,ts)<? ORDER BY coalesce(occurred_at,ts), id",
+        f"SELECT * FROM signals WHERE {where}coalesce(occurred_at,ts)<? ORDER BY coalesce(occurred_at,ts), id",
         (_cut(asof),),
     ))
 
@@ -2075,7 +2107,7 @@ def clear_learned_key(c, key, kind="both", reason="user"):
 def feedback_from_db(c, asof=None):
     """从 signals（先经 collapse_vote_signals 归并撤销与改票）+ key_overrides 构建 learning.Feedback。"""
     asof = asof or datetime.datetime.now(datetime.timezone.utc)
-    return _feedback_from_rows(c, _collapsed_signals(c, asof), asof)
+    return _feedback_from_rows(c, _collapsed_signals(c, asof, feedback_only=True), asof)
 
 
 def _feedback_from_rows(c, rows, asof, *, include_design_hosts=False):
@@ -2108,7 +2140,14 @@ def _feedback_from_rows(c, rows, asof, *, include_design_hosts=False):
     return learning.Feedback.from_events(liked, disliked, trashed, _load_key_overrides(c), now_ms)
 
 
-def _manual_key_overlay(c, keys, card=None):
+def manual_rules(c):
+    return c.execute(
+        """SELECT key,polarity,text,scope,tags FROM memories
+        WHERE source='manual' AND status='active' AND invalid_at IS NULL"""
+    ).fetchall()
+
+
+def _manual_key_overlay(c, keys, card=None, rules=None):
     """manual 记忆全量覆盖：支持直接钥匙、tags 词以及规则短语匹配。"""
     notes = []
     floor = False
@@ -2125,10 +2164,9 @@ def _manual_key_overlay(c, keys, card=None):
             " ".join(str(t) for t in (card.get("entities") or [])),
         ]).lower()
 
-    for r in c.execute(
-        """SELECT key,polarity,text,scope,tags FROM memories
-        WHERE source='manual' AND status='active' AND invalid_at IS NULL"""
-    ):
+    if rules is None:
+        rules = manual_rules(c)
+    for r in rules:
         k = (r["key"] or "").lower()
         pol = r["polarity"]
         if pol == "neutral":
@@ -2173,8 +2211,9 @@ def _manual_key_overlay(c, keys, card=None):
     return None, notes
 
 
-def item_factor(c, card, asof=None, fb=None):
-    fb = fb or feedback_from_db(c, asof)
+def item_factor(c, card, asof=None, fb=None, rules=None):
+    if fb is None:
+        fb = feedback_from_db(c, asof)
     if not isinstance(card, dict):
         card = learning.signal_to_card(card)
     if "url" not in card and card.get("item_url"):
@@ -2185,7 +2224,7 @@ def item_factor(c, card, asof=None, fb=None):
         card = {**card, "author": card["handle"]}
     keys = learning.item_keys(card)
     f = fb.factor(keys)
-    overlay, notes = _manual_key_overlay(c, keys, card)
+    overlay, notes = _manual_key_overlay(c, keys, card, rules)
     if overlay == "floor":
         f = min(f, learning.PENALTY_FLOOR)
     elif overlay == "boost_min":

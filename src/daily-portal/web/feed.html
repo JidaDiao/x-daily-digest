@@ -730,29 +730,160 @@ kbd{
 .zoom-knobs[hidden]{display:none}
 .zoom-knobs .knobs-panel{margin:0}
 
-/* 轻弹原因 Chips 条 */
-.reason-toast{
-  position:fixed;left:50%;bottom:calc(max(22px,env(safe-area-inset-bottom) + 20px));
-  transform:translate(-50%,16px);z-index:70;
-  width:min(calc(100vw - 24px),540px);
-  padding:10px 13px;border-radius:16px;border:1px solid var(--border-strong);
-  background:color-mix(in srgb,var(--surface) 96%,transparent);
-  -webkit-backdrop-filter:blur(16px);backdrop-filter:blur(16px);
-  box-shadow:0 18px 44px -18px rgba(0,0,0,.32);
-  opacity:0;pointer-events:none;transition:opacity .2s var(--ease),transform .2s var(--ease);
+/* 内联原因槽：展开与收起只改变文档流，所有内边距都在裁切层内。 */
+.reason-tray{
+  --rt-chip-bd:color-mix(in srgb,var(--fg) 16%,transparent);
+  --rt-chip-hover:color-mix(in srgb,var(--fg) 6%,transparent);
+  --rt-chip-press:color-mix(in srgb,var(--fg) 11%,transparent);
+  --rt-pad-x:14px; --rt-host-gap:0px;
+  flex:none;min-width:0;display:grid;grid-template-columns:minmax(0,1fr);grid-template-rows:0fr;
+  margin-top:calc(var(--rt-host-gap) * -1);          /* 抵消宿主 flex gap，避免插入瞬间跳 gap */
+  transition:grid-template-rows 200ms var(--ease);
 }
+.reason-tray.is-open{grid-template-rows:1fr;transition-duration:240ms}
+.rt-clip{min-width:0;min-height:0;overflow:hidden}
+.rt-inner{                                            /* padding、底色、分隔线只能放在这一层，不能放在 grid 容器上 */
+  margin-top:var(--rt-host-gap);
+  background:var(--surface-2);border-top:1px solid var(--border);
+  padding:10px var(--rt-pad-x) 12px;display:flex;flex-direction:column;gap:8px;
+  opacity:0;transform:translateY(4px);
+  transition:opacity 120ms var(--ease),transform 200ms var(--ease);
+}
+.reason-tray.is-open .rt-inner{opacity:1;transform:none;
+  transition:opacity 180ms var(--ease) 60ms,transform 240ms var(--ease)}
+.rt-head{display:flex;align-items:center;justify-content:space-between;gap:8px;min-height:18px}
+.rt-title{min-width:0;font-size:12px;line-height:18px;font-weight:600;color:var(--fg);
+  white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.rt-close{all:unset;box-sizing:border-box;position:relative;flex:none;cursor:pointer;
+  width:26px;height:26px;margin:-5px -6px -5px 0;border-radius:999px;
+  display:inline-flex;align-items:center;justify-content:center;color:var(--muted);
+  transition:background .15s var(--ease),color .15s var(--ease),transform .12s var(--ease)}
+.rt-close::after{content:"";position:absolute;inset:-3px}       /* 桌面热区 32×32 */
+.rt-close svg{width:14px;height:14px;display:block;pointer-events:none}
+.rt-close:active{transform:scale(.92);background:var(--rt-chip-press)}
+.rt-close:focus-visible{outline:2px solid var(--accent);outline-offset:1px}
+.rt-chips{display:flex;flex-wrap:wrap;gap:6px;position:relative;z-index:1}   /* z-index：× 热区与胶囊重叠时，胶囊优先 */
+.rt-chip{all:unset;box-sizing:border-box;cursor:pointer;flex:none;
+  min-height:32px;padding:0 12px;border-radius:999px;
+  border:1px solid var(--rt-chip-bd);background:transparent;color:var(--fg);
+  display:inline-flex;align-items:center;font-size:12.5px;font-weight:500;line-height:1;white-space:nowrap;
+  touch-action:manipulation;-webkit-tap-highlight-color:transparent;
+  transition:background .15s var(--ease),color .15s var(--ease),border-color .15s var(--ease),transform .12s var(--ease)}
+.rt-chip:active{transform:scale(.96);background:var(--rt-chip-press)}
+.rt-chip[aria-pressed="true"]{background:var(--fg);color:var(--surface);border-color:transparent}
+.rt-chip:focus-visible{outline:2px solid var(--accent);outline-offset:2px}
+@media (hover:hover){
+  .rt-close:hover{background:var(--rt-chip-hover);color:var(--fg)}
+  .rt-chip:hover{background:var(--rt-chip-hover);border-color:var(--border-strong)}
+  .rt-chip[aria-pressed="true"]:hover{background:var(--fg);opacity:.9}
+}
+/* 单行横滑：移动端主卡、抽屉、左栏 row 共用 */
+.reason-tray.is-scroll .rt-chips{flex-wrap:nowrap;overflow-x:auto;overflow-y:hidden;
+  -webkit-overflow-scrolling:touch;scrollbar-width:none;overscroll-behavior-x:contain;
+  margin-inline:calc(var(--rt-pad-x) * -1);padding-inline:var(--rt-pad-x);scroll-padding-inline:var(--rt-pad-x)}
+.reason-tray.is-scroll .rt-chips::-webkit-scrollbar{display:none}
+.reason-tray.is-scroll .rt-chip:focus-visible{outline-offset:-2px}   /* 防止焦点环被横滑容器裁掉 */
+/* 边缘柔渐变：mask 只取 alpha，与主题底色无关，不硬编码黑白底 */
+.rt-chips[data-fade="end"]{--rt-mask:linear-gradient(90deg,var(--fg) calc(100% - 32px),transparent)}
+.rt-chips[data-fade="both"]{--rt-mask:linear-gradient(90deg,transparent,var(--fg) 24px,var(--fg) calc(100% - 32px),transparent)}
+.rt-chips[data-fade="start"]{--rt-mask:linear-gradient(90deg,transparent,var(--fg) 24px)}
+
+.rt-chips[data-fade]{-webkit-mask-image:var(--rt-mask,none);mask-image:var(--rt-mask,none)}
+.reason-tray[data-host="inspector"]{--rt-pad-x:16px}
+.reason-tray[data-host="inspector"] .rt-title{white-space:normal;text-wrap:pretty}
+@media (min-width:1081px){.reason-tray[data-host="inspector"]{--rt-pad-x:22px}}
+.reason-tray[data-host="row"]{--rt-pad-x:0px;--rt-host-gap:5px;cursor:default}
+.reason-tray[data-host="row"] .rt-inner{background:transparent;padding:7px 0 0;flex-direction:row;align-items:center;gap:8px}
+.reason-tray[data-host="row"] .rt-head{display:contents}
+.reason-tray[data-host="row"] .rt-title{order:0;flex:none;font-size:11.5px;font-weight:550;color:var(--muted)}
+.reason-tray[data-host="row"] .rt-chips{order:1;flex:1 1 auto;min-width:0}
+.reason-tray[data-host="row"] .rt-close{order:2;width:24px;height:24px;margin:0}
+.reason-tray[data-host="row"] .rt-chip{min-height:28px;font-size:12px;padding:0 10px}
+@media (pointer:coarse){.reason-tray[data-host="row"] .rt-chip{min-height:34px}}
+/* 长提示：标题单独占一行，× 跟在标题右侧，胶囊换到下一行 */
+.reason-tray[data-host="row"][data-note] .rt-inner{flex-wrap:wrap;row-gap:6px}
+.reason-tray[data-host="row"][data-note] .rt-title{flex:1 1 0;min-width:0;color:var(--fg)}
+.reason-tray[data-host="row"][data-note] .rt-close{order:1}
+.reason-tray[data-host="row"][data-note] .rt-chips{order:2;flex-basis:100%}
+
+.reason-tray[data-host="row"] .rt-close::after{inset:-4px}
+@media (min-width:821px){.reason-tray[data-host="row"]{--rt-host-gap:6px}}
+.reason-tray:is([data-host="card"],[data-host="sheet"]) .rt-inner{padding:7px var(--rt-pad-x) 5px;gap:5px}
+.reason-tray:is([data-host="card"],[data-host="sheet"]) .rt-head{min-height:16px}
+.reason-tray:is([data-host="card"],[data-host="sheet"]) .rt-title{line-height:16px}
+.reason-tray:is([data-host="card"],[data-host="sheet"]) .rt-chip{min-height:34px;padding:0 13px;font-size:13px}
+.reason-tray:is([data-host="card"],[data-host="sheet"]) .rt-close::after{inset:-7px}
+.reason-tray[data-host="sheet"]{--rt-pad-x:12px;--rt-host-gap:12px}
+.reason-tray[data-host="sheet"] .rt-inner{border:0;border-radius:12px;padding:8px var(--rt-pad-x)}
+.slide.is-dismissed.has-tray .card{opacity:1}
+.slide.is-dismissed.has-tray :is(.card-head,.card-body-wrap){opacity:.5;transition:opacity .2s var(--ease)}
+.row-card.is-dismissed.has-tray{opacity:1}
+.row-card.is-dismissed.has-tray > :not(.reason-tray){opacity:.42;transition:opacity .35s cubic-bezier(.2,.8,.2,1)}
+
+@media (prefers-reduced-motion:reduce){
+  .rt-close:active,.rt-chip:active{transform:none}
+}
+
+/* 新料提示：手机独立于 feed 滚动，桌面只占左列。 */
+#new-feed-pill{position:fixed;left:50%;top:calc(var(--nav-h) - 2px);z-index:36;   /* 高于 cat-bar(35)、低于 topbar(40) 与各类弹层 */
+  display:inline-flex;align-items:center;height:32px;max-width:calc(100vw - 32px);
+  padding:0 4px 0 12px;border-radius:999px;border:1px solid var(--border-strong);
+  background:color-mix(in srgb,var(--surface) 92%,transparent);
+  -webkit-backdrop-filter:blur(14px);backdrop-filter:blur(14px);color:var(--fg);
+  box-shadow:0 8px 22px -14px rgba(0,0,0,.45);
+  opacity:0;pointer-events:none;transform:translate(-50%,-6px) scale(.97);
+  transition:opacity .16s var(--ease),transform .16s var(--ease)}
+#new-feed-pill.is-show{opacity:1;pointer-events:auto;transform:translate(-50%,0);transition-duration:.24s}
+#new-feed-pill[hidden]{display:none}
+.nfp-load{all:unset;cursor:pointer;display:inline-flex;align-items:center;gap:7px;height:100%;
+  font-size:12.5px;font-weight:500;white-space:nowrap}
+.nfp-load::before{content:"";width:6px;height:6px;border-radius:50%;background:var(--accent);flex:none}
+.nfp-load b{font-weight:650}
+.nfp-close{all:unset;box-sizing:border-box;position:relative;margin-left:4px;width:24px;height:24px;border-radius:999px;
+  display:inline-flex;align-items:center;justify-content:center;color:var(--muted);cursor:pointer}
+.nfp-close::after{content:"";position:absolute;inset:-8px}
+@media (max-width:679px){.nfp-close::after{inset-block:-5px -6px}}
+.nfp-close svg{width:13px;height:13px;pointer-events:none}
+#new-feed-pill:active{transform:translate(-50%,0) scale(.97)}
+@media (hover:hover){#new-feed-pill:hover{border-color:color-mix(in srgb,var(--fg) 34%,transparent)}
+  .nfp-close:hover{color:var(--fg);background:color-mix(in srgb,var(--fg) 6%,transparent)}}
+@media (min-width:680px){       /* 桌面：桌面 topbar 跟随页面滚动，所以挂在左栏列表顶部，用 sticky */
+  .nfp-anchor{position:sticky;top:12px;z-index:5;height:0;margin-top:var(--slot-y,0px);
+    margin-bottom:calc(-8px - var(--slot-y,0px));display:flex;justify-content:center;pointer-events:none}
+  .nfp-slot{margin-top:46px}
+  .split-list:has(.nfp-slot){overflow-anchor:none}
+  body > #new-feed-pill{top:82px}
+  .nfp-anchor #new-feed-pill{position:relative;left:auto;top:4px;height:30px;transform:translateY(-6px) scale(.97)}
+  .nfp-anchor #new-feed-pill.is-show{transform:none}
+  .nfp-anchor #new-feed-pill:active{transform:scale(.97)}
+  .feed > .nfp-anchor{margin:0}
+}
+
+.nfp-anchor[hidden]{display:none}
+@media (prefers-reduced-motion:reduce){
+  #new-feed-pill.is-show:active{transform:translate(-50%,0)}
+  .nfp-anchor #new-feed-pill.is-show:active{transform:none}
+}
+#new-feed-pill button:focus-visible{outline:2px solid var(--accent);outline-offset:1px}
+#new-feed-pill button:disabled{cursor:default}
 @media (max-width:679px){
-  .reason-toast{bottom:calc(max(76px,env(safe-area-inset-bottom) + 68px))}
+  .cat-chip{font-size:12px;line-height:1.25}
 }
-.reason-toast.show{opacity:1;pointer-events:auto;transform:translate(-50%,0)}
-.rt-head{font-size:12px;color:var(--muted);margin-bottom:8px;display:flex;justify-content:space-between;gap:8px}
-.rt-chips{display:flex;flex-wrap:wrap;gap:6px}
-.rt-chip{
-  border:1px solid var(--border);background:transparent;color:var(--fg);
-  border-radius:999px;padding:7px 12px;font:500 12.5px/1 inherit;min-height:36px;cursor:pointer;
+@media (min-width:680px){
+  .nfp-anchor:not([hidden]) ~ :is(.row-card,.list-footer){scroll-margin-top:56px}
+  .inspector.has-tray{max-height:calc(100dvh - var(--inspector-top,16px) - 16px)}
 }
-@media (max-width:679px){.rt-chip{min-height:42px;font-size:13px}}
-.rt-chip.on{background:var(--fg);color:var(--surface);border-color:transparent}
+.empty-actions{display:flex;flex-wrap:wrap;justify-content:center;gap:8px}
+.cta-btn.is-ghost{background:transparent;color:var(--fg);border:1px solid var(--border-strong)}
+.cta-btn.is-ghost:hover{background:var(--surface-2);opacity:1}
+.check-new{display:inline-flex;align-items:center;justify-content:center;gap:6px}
+.cnb-ico{width:13px;height:13px;flex:none}
+.cta-btn .cnb-ico{width:14px;height:14px}
+.check-new:disabled{opacity:.55;cursor:default}
+.check-new[aria-busy="true"]{opacity:1}
+.check-new[data-state="empty"]{background:var(--surface);color:var(--muted);opacity:1}
+.check-new[aria-busy="true"] .cnb-ico{animation:cnb-spin .8s linear infinite}
+@keyframes cnb-spin{to{transform:rotate(360deg)}}
 
 /* 抽屉弹层（主题切换 / 收藏库 / 短评） */
 .sheet-mask{
@@ -917,9 +1048,9 @@ kbd{
   </div>
 </div>
 
-<div class="reason-toast" id="reason-toast" role="status">
-  <div class="rt-head"><span id="rt-title">选择原因（越点越准）</span><span style="opacity:.65">轻点即生效</span></div>
-  <div class="rt-chips" id="rt-chips"></div>
+<div id="new-feed-pill" role="status" aria-live="polite" hidden>
+  <button class="nfp-load" type="button"></button>
+  <button class="nfp-close" type="button" aria-label="忽略新料提示"></button>
 </div>
 
 <div class="sheet-mask" id="sheet-mask">
@@ -979,9 +1110,13 @@ kbd{
 
   const feedEl = document.getElementById("feed");
   const brandSubEl = document.getElementById("brand-sub");
-  const toastEl = document.getElementById("reason-toast");
-  const rtTitleEl = document.getElementById("rt-title");
-  const rtChipsEl = document.getElementById("rt-chips");
+  const newPill = document.getElementById("new-feed-pill");
+  const pillLoad = newPill.querySelector(".nfp-load");
+  const pillClose = newPill.querySelector(".nfp-close");
+  pillClose.innerHTML = SVG.close;
+  const pillAnchor = document.createElement("div");
+  pillAnchor.className = "nfp-anchor";
+  pillAnchor.hidden = true;
   const sheetMask = document.getElementById("sheet-mask");
   const sheetTitle = document.getElementById("sheet-title");
   const sheetExtra = document.getElementById("sheet-extra");
@@ -1026,7 +1161,14 @@ kbd{
   let scrollEndClearTimer = null;
   let activeSheetScrollCleanup = null;
   const activeBodyObservers = new Set();
-  let toastTimer = null;
+  let activeTray = null;
+  let lastFeedGeneratedAt = null;
+  let lastSyncAt = 0;
+  let peekAbort = null;
+  let checkState = "idle";
+  let noNewUntil = 0;
+  let checkTimer = null;
+  let pillTimer = null;
   let feedSeq = 0;
   let feedAbort = null;
   let zoomIframe = null;
@@ -1718,39 +1860,244 @@ kbd{
     }
   }
 
-  function showReasonToast(item, side) {
-    clearTimeout(toastTimer);
+  // 先解除当前槽的自动切卡和焦点关联，再播放收起动画。
+  function closeReasonTray(advance = false) {
+    const t = activeTray;
+    if (!t) return;
+    activeTray = null;
+    clearTimeout(t.timer);
+    t.observer?.disconnect();
+    t.stopFollowing?.();
+    const { el, host, trigger, container, item } = t;
+    trigger?.removeAttribute("aria-controls");
+    if (el.contains(document.activeElement)) {
+      const target = trigger?.isConnected ? trigger : host;
+      if (target.tabIndex < 0) target.tabIndex = -1;
+      target.focus({ preventScroll: true });
+    }
+    el.inert = true;
+    el.removeAttribute("id");
+    t.title.removeAttribute("id");
+    el.removeAttribute("aria-labelledby");
+    el.classList.remove("is-open");
+    let fallback;
+    function remove() {
+      clearTimeout(fallback);
+      el.remove();
+      if (activeTray?.host === host) return;
+      host.classList.remove("has-tray");
+      if (t.kind === "card") container.style.height = "";
+      if (t.kind === "inspector") container.style.removeProperty("--inspector-top");
+    }
+    if (REDUCED_MOTION_MQL.matches || !el.isConnected) remove();
+    else {
+      el.addEventListener("transitionend", e => {
+        if (e.target === el && e.propertyName === "grid-template-rows") remove();
+      });
+      fallback = setTimeout(remove, 320);
+    }
+    if (advance && t.pendingAdvance && item.state.vote === "dislike" &&
+        curSlideId === item.item_id && !document.hidden &&
+        !zoomMask.classList.contains("open") && !sheetMask.classList.contains("open") &&
+        (isDesktop || host.classList.contains("is-cur"))) goRelative(1);
+  }
+
+  function scheduleTray(t, duration) {
+    if (activeTray !== t) return;
+    if (t.timer != null) {
+      clearTimeout(t.timer);
+      t.remaining = Math.max(0, t.deadline - performance.now());
+      t.timer = null;
+    }
+    if (duration != null) t.remaining = duration;
+    if (t.hover || t.focus) return;
+    t.deadline = performance.now() + t.remaining;
+    t.timer = setTimeout(() => {
+      if (activeTray === t) closeReasonTray(true);
+    }, t.remaining);
+  }
+
+  function watchTrayScroll(t) {
+    const { chips } = t;
+    let frame;
+    const update = () => {
+      frame = null;
+      const max = chips.scrollWidth - chips.clientWidth;
+      chips.dataset.fade = max <= 1 ? "none" : chips.scrollLeft < 2 ? "end" :
+        chips.scrollLeft >= max - 1 ? "start" : "both";
+    };
+    const schedule = () => { if (!frame) frame = requestAnimationFrame(update); };
+    chips.addEventListener("scroll", schedule, { passive: true });
+    if (typeof ResizeObserver !== "undefined") {
+      t.observer = new ResizeObserver(schedule);
+      t.observer.observe(chips);
+    }
+    t.updateFade = schedule;
+  }
+
+  // 槽在抽屉底栏上方展开。随实际高度贴底，只滚动抽屉，用户接管后立即停止。
+  function followSheetFoot(t) {
+    t.stopFollowing?.();
+    const controller = new AbortController();
+    const { signal } = controller;
+    let observer, frame, lastTop = sheetBody.scrollTop;
+    function stop() {
+      controller.abort();
+      observer?.disconnect();
+      cancelAnimationFrame(frame);
+    }
+    function align() {
+      if (signal.aborted || activeTray !== t) return;
+      if (sheetBody.scrollTop < lastTop - 1) return stop();
+      sheetBody.scrollTop = sheetBody.scrollHeight;
+      lastTop = sheetBody.scrollTop;
+    }
+    t.stopFollowing = stop;
+    for (const type of ["pointerdown", "touchstart", "wheel"]) {
+      sheetBody.addEventListener(type, stop, { capture: true, passive: true, signal });
+    }
+    t.el.addEventListener("transitionend", e => {
+      if (e.target === t.el && e.propertyName === "grid-template-rows") align();
+    }, { signal });
+    if (typeof ResizeObserver !== "undefined") {
+      observer = new ResizeObserver(align);
+      observer.observe(t.el);
+    } else {
+      const tick = () => {
+        align();
+        if (!signal.aborted && (!t.el.classList.contains("is-open") || t.el.getAnimations?.().length))
+          frame = requestAnimationFrame(tick);
+      };
+      frame = requestAnimationFrame(tick);
+    }
+    align();
+  }
+
+  function createReasonTray(item, kind, container) {
+    const host = kind === "card" ? container.closest(".slide") : container;
+    const el = document.createElement("div");
+    const foot = container.querySelector(".card-foot,.inspector-foot,.sheet-detail-foot");
+    const id = "rt-" + encodeURIComponent(item.item_id);
+    el.id = id;
+    el.dataset.host = kind;
+    el.className = "reason-tray" + (kind === "inspector" ? "" : " is-scroll");
+    el.setAttribute("role", "group");
+    el.setAttribute("aria-labelledby", id + "-title");
+    el.innerHTML = `<div class="rt-clip"><div class="rt-inner">
+      <div class="rt-head"><span class="rt-title" aria-live="polite"></span>
+        <button class="rt-close" type="button">${SVG.close}</button></div>
+      <div class="rt-chips"></div></div></div>`;
+    const title = el.querySelector(".rt-title");
+    title.id = id + "-title";
+    const close = el.querySelector(".rt-close");
+    const chips = el.querySelector(".rt-chips");
+    const t = { item, el, kind, host, container, title, close, chips };
+    // 快速撤票后重开时，先移除同一容器中尚未收完的旧槽。
+    container.querySelector(":scope > .reason-tray")?.remove();
+    if (kind === "inspector") {
+      const body = container.querySelector(".inspector-body");
+      // 已读到底时让调参、复制等尾部工具跟随视口收缩，用户主动滚动即释放。
+      if ((body.scrollTop > 0 || body.querySelector(".design-tools")) &&
+          body.scrollHeight - body.clientHeight - body.scrollTop <= 2) {
+        let lastTop = body.scrollTop;
+        t.keepBottom = () => {
+          if (Math.abs(body.scrollTop - lastTop) > 1) {
+            t.observer?.disconnect();
+            return;
+          }
+          body.scrollTop = body.scrollHeight;
+          lastTop = body.scrollTop;
+        };
+        if (typeof ResizeObserver !== "undefined") {
+          t.observer = new ResizeObserver(t.keepBottom);
+          t.observer.observe(body);
+        }
+      }
+      fitInspector(container);
+    }
+    if (kind === "card") {
+      const body = container.querySelector(".card-body-wrap");
+      if (body?.clientHeight >= 120 + 68) container.style.height = container.getBoundingClientRect().height + "px";
+    }
+    host.classList.add("has-tray");
+    container.insertBefore(el, foot);
+    if (kind !== "inspector") watchTrayScroll(t);
+    close.onclick = () => { if (activeTray === t) closeReasonTray(true); };
+    // 鼠标和触屏点选不滞留焦点，键盘操作仍可暂停倒计时。
+    el.onmousedown = e => { if (e.target.closest("button")) e.preventDefault(); };
+    el.onpointerenter = e => {
+      if (isDesktop && e.pointerType === "mouse") { t.hover = true; scheduleTray(t); }
+    };
+    el.onpointerleave = () => { t.hover = false; scheduleTray(t); };
+    el.addEventListener("focusin", () => { t.focus = true; scheduleTray(t); });
+    el.addEventListener("focusout", e => {
+      if (!el.contains(e.relatedTarget)) { t.focus = false; scheduleTray(t); }
+    });
+    const open = () => {
+      if (activeTray !== t) return;
+      el.classList.add("is-open");
+    };
+    activeTray = t;
+    if (REDUCED_MOTION_MQL.matches) open();
+    else requestAnimationFrame(() => requestAnimationFrame(open));
+    return t;
+  }
+
+  function showReasonTray(item, side, trigger) {
+    const sheet = trigger?.closest(".sheet-detail");
+    const row = trigger?.closest(".row-card:not(.is-selected)");
+    const kind = sheet ? "sheet" : row ? "row" : isDesktop ? "inspector" : "card";
+    const container = sheet || row || (isDesktop ? splitInspectorEl : feedEl.querySelector(".slide.is-cur[data-id] .card"));
+    if (!container) return;
+    if (activeTray && activeTray.container !== container) closeReasonTray();
+    const reuse = !!activeTray;
+    const t = activeTray || createReasonTray(item, kind, container);
+    t.trigger?.removeAttribute("aria-controls");
+    t.trigger = trigger || container.querySelector(`[data-act="${side}"]`);
+    t.trigger?.setAttribute("aria-controls", t.el.id);
+    t.el.dataset.side = side;
+    const dislike = side === "dislike";
+    t.pendingAdvance = dislike && (kind === "inspector" || kind === "card");
+    t.close.title = t.pendingAdvance ? "收起并切到下一条" : "收起原因";
+    t.close.setAttribute("aria-label", t.close.title);
     const list = item.channel === "design"
-      ? (side === "dislike" ? DESIGN_DISLIKE : DESIGN_LIKE)
-      : (side === "dislike" ? NEWS_DISLIKE : NEWS_LIKE);
-    const shortTitle = (item.title || "").trim();
-    const labelTitle = shortTitle.length > 18 ? shortTitle.slice(0, 18) + "…" : shortTitle;
-    rtTitleEl.textContent = side === "dislike"
-      ? `少推「${labelTitle}」此类`
-      : `喜欢「${labelTitle}」哪里`;
-    rtChipsEl.innerHTML = "";
-    const chosen = new Set(Array.isArray((item.state || {}).reasons) ? item.state.reasons : []);
+      ? (dislike ? DESIGN_DISLIKE : DESIGN_LIKE)
+      : (dislike ? NEWS_DISLIKE : NEWS_LIKE);
+    const chosen = new Set(item.state.reasons);
+    let edited = false;
+    function updateTitle() {
+      const note = dislike && chosen.size === 1 && chosen.has("poor_repro");
+      t.el.toggleAttribute("data-note", note);
+      t.title.textContent = note ? "已标复刻失真：仅隐藏本卡，不拉黑原站点" :
+        !dislike ? "喜欢哪里" : kind === "inspector" ? "少推此类原因" : "少推原因";
+      t.title.title = t.title.textContent;
+    }
+    updateTitle();
+    t.chips.replaceChildren();
     list.forEach(([code, label]) => {
       const btn = document.createElement("button");
       btn.type = "button";
-      btn.className = "rt-chip" + (chosen.has(code) ? " on" : "");
+      btn.className = "rt-chip";
       btn.textContent = label;
+      btn.setAttribute("aria-pressed", String(chosen.has(code)));
       btn.onclick = () => {
-        btn.classList.toggle("on");
+        if (activeTray !== t) return;
         if (chosen.has(code)) chosen.delete(code); else chosen.add(code);
-        if (side === "dislike" && chosen.size === 1 && chosen.has("poor_repro")) {
-          rtTitleEl.textContent = "已标复刻失真：仅隐藏本卡，不拉黑原站点";
-        }
-        postSignal(item, side, { reasons: [...chosen] });
-        item.state = item.state || {};
+        btn.setAttribute("aria-pressed", String(chosen.has(code)));
+        updateTitle();
         item.state.reasons = [...chosen];
-        clearTimeout(toastTimer);
-        toastTimer = setTimeout(() => toastEl.classList.remove("show"), 1900);
+        postSignal(item, side, { reasons: item.state.reasons });
+        scheduleTray(t, !dislike ? 2200 : edited ? 1200 : 700);
+        edited = true;
       };
-      rtChipsEl.appendChild(btn);
+      t.chips.appendChild(btn);
     });
-    toastEl.classList.add("show");
-    toastTimer = setTimeout(() => toastEl.classList.remove("show"), side === "dislike" && item.channel === "design" ? 3800 : 2800);
+    t.chips.scrollLeft = 0;
+    t.updateFade?.();
+    t.keepBottom?.();
+    if (kind === "sheet") followSheetFoot(t);
+    if (reuse && !REDUCED_MOTION_MQL.matches) t.chips.animate?.([{ opacity: 0 }, { opacity: 1 }], 120);
+    scheduleTray(t, 4000);
   }
 
   function releaseContainerMedia(el, itemId, teardown = false) {
@@ -1901,6 +2248,7 @@ kbd{
   }
 
   function openZoom(item, opts = {}) {
+    closeReasonTray();
     if (!DS) return;
     lastFocusBeforeZoom = document.activeElement instanceof HTMLElement ? document.activeElement : null;
     feedEl.querySelectorAll("video").forEach(v => { try { v.pause(); } catch (_) {} });
@@ -1943,6 +2291,7 @@ kbd{
   }
 
   function openImageZoom(src, alt, item = null) {
+    closeReasonTray();
     const clean = safeUrl(src, false);
     if (!clean) return;
     if (item) sendInteract(item, "zoom_image");
@@ -1994,7 +2343,7 @@ kbd{
     });
   }
 
-  function handleAction(item, act) {
+  function handleAction(item, act, trigger) {
     item.state = item.state || {};
     const st = item.state;
     if (act === "like" || act === "dislike") {
@@ -2003,23 +2352,13 @@ kbd{
         st.reasons = [];
         syncItemVoteUI(item.item_id);
         postSignal(item, "unvote");
-        toastEl.classList.remove("show");
+        closeReasonTray();
       } else {
         st.vote = act;
         st.reasons = [];
         syncItemVoteUI(item.item_id);
         postSignal(item, act);
-        showReasonToast(item, act);
-        if (act === "dislike" && item.item_id === curSlideId) {
-          const targetId = item.item_id;
-          const seq = feedSeq;
-          setTimeout(() => {
-            if (seq !== feedSeq || curSlideId !== targetId) return;
-            if ((item.state || {}).vote !== "dislike") return;
-            if (zoomMask.classList.contains("open") || sheetMask.classList.contains("open")) return;
-            goRelative(1);
-          }, 220);
-        }
+        showReasonTray(item, act, trigger);
       }
     } else if (act === "fav") {
       st.fav = !st.fav;
@@ -2043,7 +2382,7 @@ kbd{
     b.innerHTML = withLabel ? `${svg}<span>${esc(title)}</span>` : svg;
     b.onclick = e => {
       e.stopPropagation();
-      handleAction(item, act);
+      handleAction(item, act, b);
     };
     return b;
   }
@@ -2359,6 +2698,7 @@ kbd{
 
   function scrollSlideToCenter(sec, behavior = "smooth") {
     if (!sec || isDesktop) return;
+    if (activeTray?.kind === "card" && activeTray.host !== sec) closeReasonTray();
     const { top: topInset, bottom: bottomInset } = mobileSnapInsets();
     const snapCenterOffset = topInset + (feedEl.clientHeight - topInset - bottomInset) / 2;
     const slideCenter = sec.offsetTop + sec.offsetHeight / 2;
@@ -2441,6 +2781,7 @@ kbd{
       }
     }
     const best = slides[bestIdx];
+    if (activeTray?.kind === "card" && activeTray.host !== best) closeReasonTray();
     const bestRect = rects[bestIdx];
     const reducedMotion = REDUCED_MOTION_MQL.matches;
 
@@ -2469,7 +2810,7 @@ kbd{
       const card = s.querySelector(".card");
       const veil = s.querySelector(".pb-veil");
       if (!card) return;
-      const isDismissed = s.classList.contains("is-dismissed");
+      const isDismissed = s.classList.contains("is-dismissed") && !s.classList.contains("has-tray");
       const r = rects[i];
       const deltaY = (r.top + r.height / 2) - targetY;
       const normSpan = Math.max(220, (bestRect.height + r.height) * 0.48);
@@ -2526,6 +2867,17 @@ kbd{
     mobileScrollRaf = requestAnimationFrame(() => syncActiveMobileSlide(false));
   }
 
+  // 竖滑起手即取消待切卡，不等 120ms 吸附确认，也不干扰胶囊横滑。
+  let swipeStart;
+  feedEl.addEventListener("touchstart", e => { swipeStart = e.touches[0]; }, { passive: true });
+  feedEl.addEventListener("touchmove", e => {
+    if (activeTray?.kind !== "card" || !swipeStart) return;
+    const { clientX, clientY } = e.touches[0];
+    if (Math.abs(clientY - swipeStart.clientY) > Math.max(10, Math.abs(clientX - swipeStart.clientX))) closeReasonTray();
+  }, { passive: true });
+  feedEl.addEventListener("wheel", e => {
+    if (activeTray?.kind === "card" && Math.abs(e.deltaY) > Math.abs(e.deltaX)) closeReasonTray();
+  }, { passive: true });
   feedEl.addEventListener("scroll", scheduleMobileSync, { passive: true });
   feedEl.addEventListener("scrollend", () => syncActiveMobileSlide(true), { passive: true });
   window.addEventListener("resize", () => {
@@ -2544,6 +2896,7 @@ kbd{
     splitListEl.setAttribute("aria-label", "信息流列表");
     listFooterEl = document.createElement("div");
     listFooterEl.className = "list-footer";
+    mountNewPill();
     splitListEl.appendChild(listFooterEl);
 
     splitInspectorEl = document.createElement("aside");
@@ -2560,6 +2913,11 @@ kbd{
       }
     }, { root: null, rootMargin: "320px 0px" });
     listSentinelObserver.observe(listFooterEl);
+    if (typeof ResizeObserver !== "undefined") {
+      const ro = new ResizeObserver(fitFeedbackControls);
+      ro.observe(splitListEl);
+      activeBodyObservers.add(ro);
+    }
   }
 
   function renderDesktopRow(item) {
@@ -2607,10 +2965,11 @@ kbd{
 
     const onPick = () => selectDesktopItem(item.item_id, true, true);
     row.onclick = e => {
-      if (e.target.closest("button,a,input")) return;
+      if (e.target.closest("button,a,input,.reason-tray")) return;
       onPick();
     };
     row.onkeydown = e => {
+      if (e.target !== row) return;
       if (e.key === "Enter" || e.key === " ") { e.preventDefault(); onPick(); }
     };
     return row;
@@ -2621,6 +2980,7 @@ kbd{
     const item = itemMap.get(id);
     if (!item) return;
     const changed = splitInspectorEl.dataset.itemId !== id;
+    if (changed || userInitiated) closeReasonTray();
     const idx = loadedItems.findIndex(x => x.item_id === id);
     setActiveItemForDwell(id, idx, { userPickedDesktop: userInitiated });
     if (splitListEl) {
@@ -2725,6 +3085,186 @@ kbd{
     if (bn) bn.disabled = idx >= loadedItems.length - 1;
   }
 
+  const FEED_UPDATE_TIP = "后台每隔几小时自动收集新料，随时回来刷";
+
+  // 桌面胶囊在可见行之间留出独立空间，避免向下滚动时盖住左栏操作。
+  let pillSlot = null;
+  function positionNewPill() {
+    if (!isDesktop || !splitListEl || pillAnchor.hidden) return;
+    const listTop = splitListEl.getBoundingClientRect().top;
+    const rows = splitListEl.children;
+    const slotTop = el => listTop + el.offsetTop - splitListEl.offsetTop -
+      (pillSlot && el.offsetTop >= pillSlot.offsetTop ? 46 : 0);
+    // 扣除原留白后查找首个完整可见行，避免留白反复上下跳动。
+    let lo = 1, hi = rows.length - 1;
+    while (lo < hi) {
+      const mid = (lo + hi) >> 1;
+      if (slotTop(rows[mid]) < 12) lo = mid + 1;
+      else hi = mid;
+    }
+    const next = rows[lo];
+    const top = slotTop(next);
+    if (pillSlot !== next) {
+      pillSlot?.classList.remove("nfp-slot");
+      pillSlot = next;
+      pillSlot.classList.add("nfp-slot");
+    }
+    pillAnchor.style.setProperty("--slot-y", Math.max(0, top - listTop) + "px");
+  }
+
+  function fitInspector(panel) {
+    panel.style.setProperty("--inspector-top", Math.max(16, panel.getBoundingClientRect().top) + "px");
+  }
+
+  let layoutFrame = 0;
+  function fitFeedbackControls() {
+    if (!isDesktop || layoutFrame || (pillAnchor.hidden && activeTray?.kind !== "inspector")) return;
+    layoutFrame = requestAnimationFrame(() => {
+      layoutFrame = 0;
+      if (activeTray?.kind === "inspector") fitInspector(activeTray.container);
+      positionNewPill();
+    });
+  }
+  window.addEventListener("scroll", fitFeedbackControls, { passive: true });
+  window.addEventListener("resize", fitFeedbackControls, { passive: true });
+
+  function mountNewPill() {
+    pillSlot = null;
+    pillAnchor.style.removeProperty("--slot-y");
+    // 跨断点复用同一处读屏提示。移动端不能挂在已卸载的双栏容器下。
+    if (isDesktop && (splitListEl || feedEl.querySelector(".empty-panel"))) {
+      (splitListEl || feedEl).prepend(pillAnchor);
+      pillAnchor.append(newPill);
+    } else {
+      document.body.insertBefore(newPill, sheetMask);
+    }
+  }
+
+  function hideNewPill(immediate = false) {
+    clearTimeout(pillTimer);
+    newPill.classList.remove("is-show");
+    newPill.inert = true;
+    const hide = () => {
+      newPill.hidden = pillAnchor.hidden = true;
+      pillSlot?.classList.remove("nfp-slot");
+      pillSlot = null;
+    };
+    if (immediate || REDUCED_MOTION_MQL.matches) hide();
+    else pillTimer = setTimeout(hide, 170);
+  }
+
+  function showNewPill(count) {
+    clearTimeout(pillTimer);
+    newPill.inert = false;
+    newPill.hidden = pillAnchor.hidden = false;
+    pillLoad.innerHTML = `发现 <b class="num">${count > 99 ? "99+" : count}</b> 条新料 · 点击加载`;
+    positionNewPill();
+    if (!REDUCED_MOTION_MQL.matches) newPill.getBoundingClientRect();
+    newPill.classList.add("is-show");
+  }
+
+  function paintCheckButton(btn) {
+    const busy = checkState === "busy";
+    const empty = checkState === "empty";
+    btn.dataset.state = checkState;
+    btn.disabled = busy || empty;
+    btn.setAttribute("aria-busy", String(busy));
+    btn.querySelector("span").textContent = busy ? "正在检查…" : empty ? "暂无新料，晚点再来" :
+      checkState === "error" ? "检查失败 · 重试" : "检查新料";
+  }
+
+  function setCheckState(state) {
+    clearTimeout(checkTimer);
+    checkState = state;
+    feedEl.querySelectorAll(".check-new").forEach(paintCheckButton);
+    const busy = state === "busy";
+    newPill.setAttribute("aria-busy", String(busy));
+    pillLoad.disabled = pillClose.disabled = busy;
+    if (state === "empty") checkTimer = setTimeout(() => setCheckState("idle"), 2400);
+  }
+
+  function makeCheckButton(className) {
+    const btn = document.createElement("button");
+    btn.type = "button";
+    btn.className = className + " check-new";
+    btn.innerHTML = `<svg class="cnb-ico" viewBox="0 0 24 24" fill="none" stroke="currentColor"
+      stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+      <path d="M21 12a9 9 0 1 1-2.64-6.36"/><path d="M21 3v6h-6"/></svg><span aria-live="polite"></span>`;
+    paintCheckButton(btn);
+    btn.onclick = () => {
+      btn.style.minWidth = btn.offsetWidth + "px";
+      checkNewFeed(false);
+    };
+    return btn;
+  }
+
+  function noNewFeed() {
+    noNewUntil = Date.now() + 10000;
+    hideNewPill();
+    setCheckState("empty");
+  }
+
+  // 分页和探测共用 POST，优先保留最近加载的 ID，按实际 UTF-8 字节数限长。
+  function postFeedQuery(path, fields, signal) {
+    const body = {
+      channel: currentChannel,
+      category: currentChannel === "design" ? currentDesignCategory : "all",
+      ...fields, exclude: [],
+    };
+    const encoder = new TextEncoder();
+    let bytes = encoder.encode(JSON.stringify(body)).length;
+    for (let i = loadedItems.length - 1; i >= 0 && body.exclude.length < 2000; --i) {
+      const id = loadedItems[i].item_id;
+      if (typeof id !== "string" || !id || [...id].length > 200) continue;
+      bytes += encoder.encode(JSON.stringify(id)).length + (body.exclude.length ? 1 : 0);
+      if (bytes > 128 * 1024) break;
+      body.exclude.push(id);
+    }
+    body.exclude.reverse();
+    return fetch(API_BASE + path, {
+      method: "POST", headers: { "Content-Type": "application/json" },
+      body: JSON.stringify(body), signal,
+    });
+  }
+
+  async function checkNewFeed(silent) {
+    if (loading || checkState === "busy") return;
+    if (silent && (peekAbort || !lastFeedGeneratedAt || Date.now() - lastSyncAt < 300000)) return;
+    if (!silent && Date.now() < noNewUntil) { setCheckState("empty"); return; }
+    peekAbort?.abort();
+    const ac = new AbortController();
+    peekAbort = ac;
+    if (!silent) setCheckState("busy");
+    try {
+      const fields = silent ? { since: lastFeedGeneratedAt } : {};
+      const response = await postFeedQuery("/api/feed/peek", fields, ac.signal);
+      if (!response.ok) throw new Error("peek");
+      const { unseen_count: count } = await response.json();
+      if (!Number.isInteger(count) || count < 0) throw new Error("count");
+      if (peekAbort !== ac) return;
+      lastSyncAt = Date.now();
+      if (count > 0) {
+        noNewUntil = 0;
+        if (silent) showNewPill(count);
+        else loadNewFeed();
+      } else if (!silent) noNewFeed();
+      else hideNewPill();
+    } catch (_) {
+      if (peekAbort === ac && !silent) setCheckState("error");
+    } finally {
+      if (peekAbort === ac) peekAbort = null;
+    }
+  }
+
+  function loadNewFeed() {
+    setCheckState("busy");
+    if (!newPill.hidden) pillLoad.textContent = "正在加载新料…";
+    fetchMore(true, true);
+  }
+
+  pillClose.onclick = () => hideNewPill();
+  pillLoad.onclick = loadNewFeed;
+
   function renderDesktopListFooter() {
     if (!listFooterEl) return;
     listFooterEl.innerHTML = "";
@@ -2755,7 +3295,9 @@ kbd{
     if (!hasMore && loadedItems.length) {
       const tip = document.createElement("span");
       tip.textContent = includeSeen ? "全部内容（含历史遗珠）都刷完啦" : "手头的新鲜料都刷完啦";
-      listFooterEl.appendChild(tip);
+      const desc = document.createElement("span");
+      desc.textContent = FEED_UPDATE_TIP;
+      listFooterEl.append(tip, desc, makeCheckButton("load-more-btn"));
       if (!includeSeen) {
         const btn = document.createElement("button");
         btn.type = "button";
@@ -2777,13 +3319,13 @@ kbd{
     const heading = exhausted
       ? (allDone ? "全部内容都刷完啦" : "该频道暂无历史内容")
       : (allDone ? "手头的新鲜料都刷完啦" : "暂时还没有新内容");
-    const desc = exhausted
-      ? "连历史遗珠也已经看完，后台后续囤入新料会自动出现在这里。"
-      : "不用每天打卡，后台每天会自动收集囤料，你啥时候想看随时再来刷。";
+    if (!allDone) hideNewPill(true);
     const box = document.createElement("article");
     box.className = (isDesktop ? "" : "card ") + "empty-panel empty-card";
-    box.innerHTML = `<h2>${heading}</h2><p>${desc}</p>${exhausted ? "" : '<button class="cta-btn" type="button">逛逛高分历史遗珠</button>'}`;
+    box.innerHTML = `<h2>${heading}</h2><p>${FEED_UPDATE_TIP}</p>
+      <div class="empty-actions">${exhausted ? "" : '<button class="cta-btn" type="button">逛逛高分历史遗珠</button>'}</div>`;
     const cta = box.querySelector(".cta-btn");
+    box.querySelector(".empty-actions").prepend(makeCheckButton(cta ? "cta-btn is-ghost" : "cta-btn"));
     if (cta) {
       cta.onclick = () => {
         includeSeen = true;
@@ -2799,7 +3341,9 @@ kbd{
       box.style.maxWidth = "520px";
       box.style.margin = "48px auto";
       feedEl.appendChild(box);
+      mountNewPill();
     } else if (!feedEl.querySelector(".empty-card")) {
+      if (!allDone) feedEl.replaceChildren();
       const sec = document.createElement("section");
       sec.className = allDone ? "slide" : "slide is-cur";
       sec.onclick = e => {
@@ -2871,6 +3415,7 @@ kbd{
   }
 
   function cleanupRenderedViews() {
+    closeReasonTray();
     if (mobileScrollRaf) {
       cancelAnimationFrame(mobileScrollRaf);
       mobileScrollRaf = 0;
@@ -2893,6 +3438,7 @@ kbd{
     listFooterEl = null;
     renderedCount = 0;
     feedEl.innerHTML = "";
+    mountNewPill();
   }
 
   function flushAppendedItems(skipMobileCenter = false) {
@@ -2913,6 +3459,7 @@ kbd{
         frag.appendChild(renderDesktopRow(loadedItems[i]));
       }
       splitListEl.insertBefore(frag, listFooterEl);
+      positionNewPill();
       renderedCount = loadedItems.length;
       if (!curSlideId || !itemMap.has(curSlideId)) {
         selectDesktopItem(loadedItems[0].item_id, false);
@@ -2989,55 +3536,73 @@ kbd{
     }
   }
 
-  async function fetchMore(force = false) {
-    if (!force && (loading || !hasMore)) return;
-    if (force && feedAbort) {
-      try { feedAbort.abort(); } catch (_) {}
-      feedAbort = null;
-    }
+  async function fetchMore(force = false, refresh = false) {
+    if (!force && (loading || !hasMore || checkState === "busy")) return;
+    peekAbort?.abort();
+    peekAbort = null;
+    if (!refresh) setCheckState("idle");
+    feedAbort?.abort();
     const seq = ++feedSeq;
-    const ac = typeof AbortController !== "undefined" ? new AbortController() : null;
+    const ac = new AbortController();
     feedAbort = ac;
     loading = true;
     lastErrorMsg = "";
-    if (!loadedItems.length) renderLoadingSkeleton();
-    else if (isDesktop) renderDesktopListFooter();
-    else feedEl.querySelector(".retry-card")?.closest(".slide")?.remove();
+    if (!refresh) {
+      if (!loadedItems.length) renderLoadingSkeleton();
+      else if (isDesktop) renderDesktopListFooter();
+      else feedEl.querySelector(".retry-card")?.closest(".slide")?.remove();
+    }
     try {
-      let excl = "";
-      for (const k of itemMap.keys()) {
-        const next = excl ? excl + "," + k : k;
-        if (next.length > 28000) break;
-        excl = next;
-      }
-      const catQ = currentChannel === "design" && currentDesignCategory !== "all" ? `&category=${encodeURIComponent(currentDesignCategory)}` : "";
-      const url = `${API_BASE}/api/feed?channel=${encodeURIComponent(currentChannel)}${catQ}&limit=8&exclude=${encodeURIComponent(excl)}&include_seen=${includeSeen ? "1" : "0"}`;
-      const r = await fetch(url, ac ? { signal: ac.signal } : undefined);
-      if (seq !== feedSeq) return;
-      if (!r.ok) {
-        renderErrorState(`服务返回 HTTP ${r.status}，请稍后重试。`);
-        return;
-      }
+      const r = await postFeedQuery("/api/feed", { limit: 8, include_seen: !refresh && includeSeen }, ac.signal);
+      if (!r.ok) throw new Error("HTTP " + r.status);
       const d = await r.json();
       if (seq !== feedSeq) return;
-      const items = d.items || [];
-      hasMore = !!d.has_more;
-      items.forEach(it => {
+      if (!Array.isArray(d.items)) throw new Error("items");
+      lastFeedGeneratedAt = d.generated_at;
+      lastSyncAt = Date.now();
+      const start = loadedItems.length;
+      d.items.forEach(it => {
         if (itemMap.has(it.item_id)) return;
         itemMap.set(it.item_id, it);
         loadedItems.push(it);
       });
       loading = false;
+      if (refresh) {
+        if (loadedItems.length === start) { noNewFeed(); return; }
+        setCheckState("idle");
+        includeSeen = false;
+        noNewUntil = 0;
+        hideNewPill(true);
+        closeReasonTray();
+      }
+      hasMore = !!d.has_more && loadedItems.length > start;
       if (!loadedItems.length) renderEmptyState(false);
       else flushAppendedItems();
+      // 新批次成功到达才切换，原卡保留在列表内，可回看。
+      if (refresh && start > 0) {
+        const id = loadedItems[start].item_id;
+        if (isDesktop) {
+          selectDesktopItem(id, true, true);
+          splitListEl.querySelector(`[data-id="${CSS.escape(id)}"]`)?.scrollIntoView({ block: "nearest" });
+        } else {
+          scrollSlideToCenter(feedEl.querySelector(`.slide[data-id="${CSS.escape(id)}"]`), "auto");
+          syncActiveMobileSlide(true);
+        }
+      }
     } catch (err) {
-      if (err && err.name === "AbortError") return;
-      if (seq === feedSeq) renderErrorState("暂时连不上接口，请确认服务在线后重试。");
+      if (seq !== feedSeq || err.name === "AbortError") return;
+      if (refresh) {
+        setCheckState("error");
+        pillLoad.textContent = "加载失败 · 点此重试";
+      } else {
+        renderErrorState(err.message.startsWith("HTTP ") ?
+          `服务返回 ${err.message}，请稍后重试。` : "暂时连不上接口，请确认服务在线后重试。");
+      }
     } finally {
       if (seq === feedSeq) {
         loading = false;
-        if (feedAbort === ac) feedAbort = null;
-        if (isDesktop && loadedItems.length) renderDesktopListFooter();
+        feedAbort = null;
+        if (!refresh && isDesktop && loadedItems.length) renderDesktopListFooter();
       }
     }
   }
@@ -3065,6 +3630,9 @@ kbd{
   }
 
   function resetFeed(ch) {
+    hideNewPill(true);
+    lastFeedGeneratedAt = null;
+    lastSyncAt = noNewUntil = 0;
     flushDwell(curSlideId, { reason: "reset" });
     curSlideId = null;
     curSlideIdx = -1;
@@ -3085,6 +3653,7 @@ kbd{
   }
 
   function goRelative(delta, moveFocus = false) {
+    closeReasonTray();
     if (isDesktop) {
       if (!loadedItems.length) return;
       let idx = loadedItems.findIndex(x => x.item_id === curSlideId);
@@ -3115,6 +3684,7 @@ kbd{
   }
 
   function openSheet(title, buildFn, extraHtml = "") {
+    closeReasonTray();
     cleanupSheetScrollMonitor();
     releaseContainerMedia(sheetBody, null, false);
     lastFocusBeforeSheet = document.activeElement instanceof HTMLElement ? document.activeElement : null;
@@ -3127,6 +3697,7 @@ kbd{
     if (sheetClose) sheetClose.focus({ preventScroll: true });
   }
   function closeSheet() {
+    closeReasonTray();
     cleanupSheetScrollMonitor();
     releaseContainerMedia(sheetBody, null, false);
     sheetMask.classList.remove("open");
@@ -3433,8 +4004,9 @@ kbd{
   window.addEventListener("keydown", e => {
     if (e.key === "Escape") {
       if (zoomMask && zoomMask.classList.contains("open")) { closeZoom(); return; }
+      if (activeTray?.kind === "sheet") { closeReasonTray(); return; }
       if (sheetMask.classList.contains("open")) { closeSheet(); return; }
-      toastEl.classList.remove("show");
+      closeReasonTray();
       return;
     }
     if ((zoomMask && zoomMask.classList.contains("open")) || sheetMask.classList.contains("open") || ["INPUT", "TEXTAREA", "SELECT"].includes(document.activeElement?.tagName)) return;
@@ -3445,6 +4017,8 @@ kbd{
     if (key === "j" || (key === "ArrowDown" && !inspScrollable)) { e.preventDefault(); goRelative(1, true); }
     else if (key === "k" || (key === "ArrowUp" && !inspScrollable)) { e.preventDefault(); goRelative(-1, true); }
     else if (curSlideId) {
+      // 吸附确认前 curSlideId 仍可能指向上一张，尾页或切换中不代它投票。
+      if (!isDesktop && feedEl.querySelector(".slide.is-cur[data-id]")?.dataset.id !== curSlideId) return;
       const curItem = itemMap.get(curSlideId);
       if (!curItem) return;
       if (key === "l") handleAction(curItem, "like");
@@ -3477,6 +4051,7 @@ kbd{
 
   document.addEventListener("visibilitychange", () => {
     if (document.hidden) {
+      closeReasonTray();
       markExternalLeft();
       if (mobileScrollRaf) {
         cancelAnimationFrame(mobileScrollRaf);
@@ -3489,6 +4064,7 @@ kbd{
       flushDwell(curSlideId, { reason: "hidden" });
     } else {
       checkExternalReturn();
+      checkNewFeed(true);
       if (curSlideId && !curResumedAt) {
         const now = Date.now();
         lastUserActivityAt = now;
@@ -3512,6 +4088,7 @@ kbd{
 
   window.addEventListener("pageshow", e => {
     if (!e.persisted) return;
+    checkNewFeed(true);
     checkExternalReturn();
     if (isDesktop) {
       const id = splitInspectorEl?.dataset.itemId;

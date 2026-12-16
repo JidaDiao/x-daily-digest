@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
-"""推荐打分（去副业/博客单篇/Muse 融合与降级）及并发采集测试。"""
+"""推荐打分（去副业/博客多批次/Muse 融合与降级）及并发采集测试。"""
 import datetime
+import io
 import json
 import os
 import sys
@@ -31,7 +32,7 @@ class ScoreAndCollectTests(unittest.TestCase):
         import shutil
         shutil.rmtree(self.tmp_dir, ignore_errors=True)
 
-    def test_score_ignores_sidehustle_and_limits_blog_to_one(self):
+    def test_score_ignores_sidehustle_and_supports_explicit_blog_limit(self):
         dt = "2026-12-09"
         # 故意放一个遗留周六副业文件，验证 score.py 彻底忽略
         (self.tmp_dir / f"items-sidehustle-{dt}.json").write_text(
@@ -59,7 +60,7 @@ class ScoreAndCollectTests(unittest.TestCase):
         )
 
         # 1) 纯确定性降级模式（无 --muse-scores）
-        res = score.pick(dt, prefs_db=self.db_path, root=self.tmp_dir, min_quality=20.0, record_pushed=True)
+        res = score.pick(dt, prefs_db=self.db_path, root=self.tmp_dir, min_quality=20.0, record_pushed=True, blog_limit=1)
         self.assertEqual(res["rerank_mode"], "deterministic")
         self.assertEqual(len(res["blog_pick"]), 1)
         self.assertEqual(res["blog_pick"][0]["id"], "blog:a/p1")
@@ -104,7 +105,7 @@ class ScoreAndCollectTests(unittest.TestCase):
         self.assertEqual([x["id"] for x in res["selected"]], ["x2"])
         self.assertEqual(res["selected"][0]["event_cluster"], "arch-40ms")
 
-    def test_collect_blog_relevance_and_single_pick(self):
+    def test_collect_blog_relevance_and_batch_cap(self):
         # 哲学读书会应被门控拦截，工程复盘文正常入选
         ok1, reason1 = collect.blog_relevance_ok("《人的境况》读书会第二期实录", "阿伦特在第一章讨论了劳动与公共领域...", ["哲学"])
         self.assertFalse(ok1)
@@ -113,23 +114,146 @@ class ScoreAndCollectTests(unittest.TestCase):
         ok2, reason2 = collect.blog_relevance_ok("Why we migrated our API gateway latency", "In production, our benchmark showed 40ms latency trade-off in Docker and Linux server...", ["engineering"])
         self.assertTrue(ok2)
 
-        # select_blog 严格最多 1 篇，低于 BLOG_MIN_RANK 不入选
+        # select_blog 每批至多 2 篇，低于 BLOG_MIN_RANK 不入选
         picked = collect.select_blog([
             {"id": "blog:a/1", "source": "blog", "site": "A", "title": "高分深文", "summary": "架构复盘", "author": "A", "tags": ["ai"], "think_score": 6.5},
             {"id": "blog:b/2", "source": "blog", "site": "B", "title": "普通文", "summary": "架构", "author": "B", "tags": ["ai"], "think_score": 5.0},
             {"id": "blog:c/3", "source": "blog", "site": "C", "title": "低分短文", "summary": "随笔", "author": "C", "tags": [], "think_score": 2.0},
         ], {"exploit": [], "explore": []})
-        self.assertEqual(len(picked), 1)
+        self.assertEqual(len(picked), 2)
         self.assertEqual(picked[0]["id"], "blog:a/1")
+
+    def test_batch_dedup_and_blog_daily_cap(self):
+        today = datetime.datetime.now(collect.SH).date()
+        day = today.isoformat()
+        def blogs(n):
+            return [collect.it("blog", f"site{i}/post", f"Backend {i}", f"https://b{i}.dev/post",
+                               author=f"Writer{i}", think_score=5) for i in range(n)]
+        sources = {
+            "blog": lambda: blogs(9),
+            "github": lambda: [collect.it("github", "trending/DEV/X", "Git", "https://github.com/DEV/X")],
+            "hn": lambda: [collect.it("hn", "1", "HN", "https://example.com/a/?utm_source=h")],
+            "ai": lambda: [collect.it("ai", "feed/a", "AI", "https://ai.test/post")],
+        }
+        def run(*args):
+            with mock.patch.dict(os.environ, {"PREFS_DB": self.db_path}), \
+                 mock.patch.object(collect, "SOURCES", sources), \
+                 mock.patch.object(collect, "profile", return_value={}), \
+                 mock.patch("sys.argv", ["collect", "--no-push", "--out-dir", str(self.tmp_dir), *args]), \
+                 mock.patch("sys.stdout", new_callable=io.StringIO) as capture:
+                self.assertEqual(collect.main(), 0)
+                path = Path(json.loads(capture.getvalue())["file"])
+                return path.name, json.loads(path.read_text())
+        # 已入库的 URL、不同形式的 GitHub ID 和不同 URL 的相同 ID 均不占用新名额。
+        c = prefs.connect(self.db_path)
+        self.addCleanup(c.close)
+        prefs.ingest_feed_items(c, [
+            {"item_id": "gh:repo/dev/x", "title": "Repo"},
+            {"item_id": "other:1", "url": "http://www.example.com/a#x", "title": "Article"},
+            {"item_id": "ai:feed/a", "title": "AI"},
+        ])
+        (self.tmp_dir / f"items-public-{today-datetime.timedelta(days=1)}T22.json").write_text(
+            json.dumps({"items": [dict(blogs(1)[0], id="blog:other", url="https://b0.dev/old")]}))
+        name, first = run("--batch", "auto")
+        self.assertRegex(name, rf"items-public-{day}T\d\d.json")
+        self.assertEqual(name, "items-public-" + first["batch"] + ".json")
+        self.assertEqual([i["id"] for i in first["items"]], ["blog:site1/post", "blog:site2/post"])
+        prefs.ingest_feed_items(c, collect.to_feed_items(first["items"][:1], day))
+        remaining = []
+        for batch in ("am", "pm", "late"):
+            _, doc = run("--batch", batch)
+            remaining.append([x["id"] for x in doc["items"]])
+        self.assertEqual(remaining, [["blog:site3/post", "blog:site4/post"],
+                                     ["blog:site5/post", "blog:site6/post"], []])
+        self.assertEqual(json.loads((self.tmp_dir / name).read_text()), first)
+        legacy, doc = run()
+        self.assertEqual(legacy, f"items-public-{day}.json")
+        self.assertNotIn("batch", doc)
+
+    def test_file_history_all_sources_and_replay(self):
+        day = "2026-12-16"
+        path = self.tmp_dir / f"items-public-{day}T08.json"
+        items = [collect.it(src, "1", src, f"https://{src}.dev/p") for src in ("github", "hn", "ai", "blog")]
+        path.write_text(json.dumps({"items": items}))
+        pool = {i["source"]: [i] for i in items}
+        with mock.patch.dict(os.environ, {"PREFS_DB": self.db_path}):
+            self.assertEqual(collect._filter_history(pool, day, path), 6)
+            self.assertTrue(all(pool.values()))
+            self.assertEqual(collect._filter_history(pool, day, self.tmp_dir / "later.json"), 5)
+            self.assertFalse(any(pool.values()))
+        now = datetime.datetime.now(collect.SH)
+        posts = [collect.it("blog", str(i), "post", f"https://site{i}.dev/1", think_score=score,
+                            published_at=(now - datetime.timedelta(days=age)).isoformat())
+                 for i, (age, score) in enumerate([(31, 9), (1, 3.5), (3, 5), (2, 3.49)])]
+        self.assertEqual([i["id"] for i in collect.select_blog(posts, {})], ["blog:2", "blog:1"])
+
+    def test_score_merges_batches_and_time(self):
+        day = datetime.datetime.now(score.SH).date().isoformat()
+        names = [f"items-{day}.json", f"items-{day}T12.json", f"items-public-{day}T08.json", f"items-public-{day}T18.json"]
+        titles = ["Cache latency", "Storage pricing", "Kernel tuning", "Cloud profiles",
+                  "Build times", "Apple hardware", "Speech inference", "SQLite WAL"]
+        for i, name in enumerate(names):
+            items = [collect.it("blog", str(j), titles[j], f"https://b{j}.dev/1", blog_rank=6 + j)
+                     for j in (i*2, i*2 + 1)]
+            (self.tmp_dir / name).write_text(json.dumps({"items": items}))
+        (self.tmp_dir / f"items-{day}T12.status.json").write_text("invalid")
+        (self.tmp_dir / f"items-public-{day}-sidehustle.json").write_text("invalid")
+        self.assertEqual([i["_file"] for i in score.load_items(day, self.tmp_dir)], [x for x in names for _ in range(2)])
+        result = score.pick(day, prefs_db=self.db_path, root=self.tmp_dir, min_quality=0, record_pushed=True)
+        self.assertEqual(len(result["blog_pick"]), 6)
+        self.assertEqual(result["ingest"]["inserted"], 6)
+        again = score.pick(day, prefs_db=self.db_path, root=self.tmp_dir, min_quality=0)
+        self.assertFalse(again["blog_pick"])
+        self.assertLess(abs((score.scoring_time(day) - datetime.datetime.now(score.SH)).total_seconds()), 5)
+        self.assertEqual(score.scoring_time("2026-01-01").isoformat(), "2026-01-01T12:00:00+08:00")
+
+    def test_cached_ai_and_github_query(self):
+        data = "<rss>" + "".join(f"<item><title>AI</title><link>https://ai.test/{x}</link></item>" for x in range(5)) + "</rss>"
+        feed = {"id": "dev", "url": "https://ai.test/feed"}
+        cache = {feed["url"]: {"etag": "tag", "last_modified": "when", "body": data}}
+        unchanged = collect.urllib.error.HTTPError(feed["url"], 304, "cached", {}, None)
+        with mock.patch.object(collect, "_load_sources_yaml", return_value={"ai_feeds": [feed]}), \
+             mock.patch.object(collect, "_load_feed_cache", return_value=cache), \
+             mock.patch.object(collect, "_save_feed_cache"), \
+             mock.patch.object(collect.urllib.request, "urlopen", side_effect=unchanged) as get:
+            self.assertEqual(len(collect.ai_release()), 4)
+            headers = get.call_args.args[0].headers
+            self.assertEqual(headers["If-none-match"], "tag")
+            self.assertEqual(headers["If-modified-since"], "when")
+        marker = "fixture"
+        with mock.patch.dict(os.environ, {"GITHUB_TOKEN": marker}), mock.patch.object(collect, "get", return_value="{}") as get:
+            collect.gh_search()
+            self.assertIn("per_page=60", get.call_args.args[0])
+            self.assertIn("stars:>40", collect.urllib.parse.unquote(get.call_args.args[0]))
+            self.assertEqual(get.call_args.kwargs["extra_headers"]["Authorization"], f"Bearer {marker}")
+
+    def test_hourly_candidate_identity_and_failure_recovery(self):
+        item = collect.it("hn", "42", "Latency report", "https://example.org/42", pick="exploit", match=[])
+        keys = []
+        with mock.patch.object(collect, "VPS", "offline"), mock.patch.object(collect, "ssh", return_value=("ok", "")) as send:
+            for batch in ["2026-12-16T07", "2026-12-16T07", "2026-12-16T13"]:
+                collect.push([item], "2026-12-16", batch=batch)
+                sig = json.loads(send.call_args.args[1])["signals"][0]
+                self.assertEqual(sig["meta"]["batch"], batch)
+                keys.append(sig["dedup_key"])
+        self.assertEqual(keys[0], keys[1])
+        self.assertNotEqual(keys[0], keys[2])
+        output = self.tmp_dir / "items-public-2026-12-16T07.json"
+        output.write_text("original")
+        with mock.patch.object(collect.os, "replace", side_effect=OSError("full")):
+            with self.assertRaises(OSError):
+                collect._write_json(output, {"items": [item]})
+        self.assertEqual(output.read_text(), "original")
+        self.assertEqual({p.name for p in self.tmp_dir.iterdir()}, {output.name, "prefs.db"})
 
     def test_collect_hn_mocked(self):
         fake_top = [101, 102]
         fake_show = [103]
         now_ts = int(datetime.datetime.now(datetime.timezone.utc).timestamp())
         details = {
-            101: {"id": 101, "type": "story", "title": "Fast SQLite Proxy", "url": "https://example.com/sqlite", "score": 210, "descendants": 44, "by": "alice", "time": now_ts},
+            101: {"id": 101, "type": "story", "title": "Fast SQLite Proxy", "url": "https://example.com/sqlite", "score": 80, "descendants": 44, "by": "alice", "time": now_ts},
             102: {"id": 102, "type": "story", "title": "Low score post", "url": "https://example.com/low", "score": 20, "descendants": 2, "by": "bob", "time": now_ts},
-            103: {"id": 103, "type": "story", "title": "Show HN: macOS Notch Tool", "url": "https://example.com/notch", "score": 65, "descendants": 18, "by": "carol", "time": now_ts},
+            103: {"id": 103, "type": "story", "title": "Show HN: macOS Notch Tool", "url": "https://example.com/notch", "score": 30, "descendants": 18, "by": "carol", "time": now_ts},
         }
 
         def fake_get(url, *args, **kwargs):
@@ -375,8 +499,7 @@ class ScoreAndCollectTests(unittest.TestCase):
              mock.patch.object(collect, "_save_feed_cache"), \
              mock.patch.object(collect, "get_cached", return_value=(short_rss, False)), \
              mock.patch.object(collect, "_article_text", return_value=""), \
-             mock.patch.object(collect, "blog_relevance_ok", return_value=(True, "ok")), \
-             mock.patch.object(collect, "_blog_seen", return_value=set()):
+             mock.patch.object(collect, "blog_relevance_ok", return_value=(True, "ok")):
             picks = collect.blog()
         self.assertEqual(len(picks), 1)
         self.assertNotIn("word_count", picks[0])
@@ -388,8 +511,7 @@ class ScoreAndCollectTests(unittest.TestCase):
              mock.patch.object(collect, "_save_feed_cache"), \
              mock.patch.object(collect, "get_cached", return_value=(short_rss, False)), \
              mock.patch.object(collect, "_article_text", return_value=full_body), \
-             mock.patch.object(collect, "blog_relevance_ok", return_value=(True, "ok")), \
-             mock.patch.object(collect, "_blog_seen", return_value=set()):
+             mock.patch.object(collect, "blog_relevance_ok", return_value=(True, "ok")):
             full_picks = collect.blog()
         self.assertEqual(full_picks[0]["word_count"], 480)
         self.assertEqual(full_picks[0]["read_min"], 2)

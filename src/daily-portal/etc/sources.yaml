@@ -12,7 +12,7 @@ signals:
   manual:  {enabled: true}
   hn:      {enabled: true,  half_life_days: 14, note: 公开 HN Top & Show HN}
   ai:      {enabled: true,  half_life_days: 14, note: 官方一手 AI 与工程博客}
-  blog:    {enabled: true,  half_life_days: 30, note: 白名单个人实践博客，每日精选 1 篇}
+  blog:    {enabled: true,  half_life_days: 30, note: 白名单个人实践博客，每批最多 2 篇，每日目标 3–6 篇，同站冷却 7 天}
   reddit:  {enabled: false, note: 暂不启用}
   linuxdo: {enabled: false, note: Cloudflare 拦截优雅跳过}
   hf:      {enabled: false, note: 暂不启用}
@@ -20,18 +20,32 @@ signals:
 # 官方一手 AI 与工程源（由 collect.py ai_release 拉取，独立于个人博客 93 站）
 ai_feeds:
   - {id: simonwillison, name: "Simon Willison", url: "https://simonwillison.net/atom/everything/", topics: [ai, llm, engineering]}
-  - {id: anthropic-eng, name: "Anthropic Engineering", url: "https://www.anthropic.com/engineering/rss.xml", topics: [ai, agent, engineering]}
   - {id: openai-news, name: "OpenAI News", url: "https://openai.com/news/rss.xml", topics: [ai, model]}
   - {id: cloudflare-blog, name: "Cloudflare Blog", url: "https://blog.cloudflare.com/rss/", topics: [network, security, infra]}
   - {id: vercel-blog, name: "Vercel Blog", url: "https://vercel.com/atom", topics: [frontend, ai, devtools]}
   - {id: tailscale-blog, name: "Tailscale Blog", url: "https://tailscale.com/blog/index.xml", topics: [network, vps, infra]}
   - {id: linear-blog, name: "Linear Blog", url: "https://linear.app/rss/changelog.xml", topics: [product, design, devtools]}
+  - {id: deepmind, name: "Google DeepMind", url: "https://deepmind.google/blog/rss.xml", topics: [ai, model, research]}
+  - {id: huggingface, name: "Hugging Face Blog", url: "https://huggingface.co/blog/feed.xml", topics: [ai, llm, inference]}
+  - {id: github-blog, name: "GitHub Blog", url: "https://blog.github.com/feed/", topics: [engineering, devtools]}
+  - {id: stripe, name: "Stripe Blog", url: "https://stripe.com/blog/feed.rss", topics: [engineering, api, product]}
+  - {id: figma, name: "Figma Blog", url: "https://www.figma.com/blog/feed/atom.xml", topics: [design, frontend]}
+  - {id: fly, name: "Fly.io Blog", url: "https://fly.io/blog/feed.xml", topics: [infra, vps, engineering]}
+  - {id: planetscale, name: "PlanetScale", url: "https://planetscale.com/blog/feed.atom", topics: [database, sql, infra]}
+  - {id: shopify, name: "Shopify Engineering", url: "https://shopify.engineering/blog.atom", topics: [engineering, frontend]}
+  - {id: google-research, name: "Google Research", url: "https://research.google/blog/rss/", topics: [ai, research]}
+  - {id: meta-eng, name: "Engineering at Meta", url: "https://engineering.fb.com/feed/", topics: [engineering, infra, ai]}
+  - {id: aws-ml, name: "AWS Machine Learning", url: "https://aws.amazon.com/blogs/machine-learning/feed/", topics: [ai, inference, cloud]}
+  - {id: nvidia-dev, name: "NVIDIA Developer", url: "https://developer.nvidia.com/blog/feed/", topics: [gpu, cuda, inference]}
+  - {id: netflix-tech, name: "Netflix TechBlog", url: "https://netflixtechblog.com/feed", topics: [engineering, infra]}
+  - {id: pytorch, name: "PyTorch Blog", url: "https://pytorch.org/blog/feed/", topics: [ai, gpu, engineering]}
 
+# 每日 5 批，每批最多 40 条。limit 为抓取深度，入选上限由 collect.py 控制。
 content:
-  - {name: github-trending, type: html, url: "https://github.com/trending?since=daily", limit: 12}
-  - {name: github-search, type: api, url: "https://api.github.com/search/repositories?q=created:>{since}&sort=stars&order=desc", limit: 12}
-  - {name: hn-top, type: api, url: "https://hacker-news.firebaseio.com/v0/topstories.json", limit: 35}
-  - {name: hn-show, type: api, url: "https://hacker-news.firebaseio.com/v0/showstories.json", limit: 20}
-  - {name: ai-release, type: rss, url: "sources.yaml:ai_feeds", note: "官方一手 AI/工程源"}
-  - {name: blog-indie, type: rss, url: "feeds-blog.json", note: "93 站个人实践博客，并发抓源，每日精选 1 篇"}
+  - {name: github-trending, type: html, url: "https://github.com/trending?since=daily", limit: 14}
+  - {name: github-search, type: api, url: "https://api.github.com/search/repositories?q=created:>{since}%20stars:>40&sort=stars&order=desc&per_page=60", limit: 60}
+  - {name: hn-top, type: api, url: "https://hacker-news.firebaseio.com/v0/topstories.json", limit: 80, note: "非 Show 至少 80 分"}
+  - {name: hn-show, type: api, url: "https://hacker-news.firebaseio.com/v0/showstories.json", limit: 40, note: "Show 至少 30 分"}
+  - {name: ai-release, type: rss, url: "sources.yaml:ai_feeds", note: "一手 AI/工程源，8 线程条件请求，每站至多 4 条，每批至多 12 条"}
+  - {name: blog-indie, type: rss, url: "feeds-blog.json", note: "93 站个人实践博客，每批 ≤2，上海日 ≤6，同站冷却 7 天，blog_rank ≥3.5"}
   - {name: linuxdo-latest, type: rss, url: "https://linux.do/latest.rss", limit: 15, note: "暂停待恢复（Cloudflare 403，优雅跳过）"}

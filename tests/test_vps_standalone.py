@@ -92,6 +92,11 @@ class VpsStandaloneSmokeTests(unittest.TestCase):
         idx_html = (self.www_dir / "index.html").read_text(encoding="utf-8")
         self.assertIn("2026-W50", idx_html)
         self.assertIn("scroll-snap-type", idx_html)
+        self.assertNotIn("reason-toast", idx_html)
+        self.assertIn(".reason-tray.is-open", idx_html)
+        self.assertEqual(idx_html.count('id="new-feed-pill"'), 1)
+        self.assertIn('"/api/feed/peek"', idx_html)
+        self.assertIn("后台每隔几小时自动收集新料，随时回来刷", idx_html)
 
         # 5) api.py 在独立目录处理 /api/health, /api/theme/current, /api/feed, /
         api_probe = """
