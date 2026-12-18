@@ -1,7 +1,7 @@
-> **v5 早晚批构建规范**
-> 1. 早晚各 6–8 条，目标各 7 条，允许 5–8 条。Web / macOS / App 比例自由。每批至少 4 类、单类 ≤2，全天至少 5 类、单类 ≤3。类别见 `sources.yaml`。
-> 2. 每批交互 ≥2、界面 ≥2、兼具 ≤2，兼具同时计入前两项。无批次构建保留原日期校验，v5 旧模式 10 条、交互 ≥4、界面 ≥3。
-> 3. 每批至少 4 条 `hybrid`（原图对照与复刻）或 `demo`（复刻、色板或字阶）。App 保留原图原视频。Web/macOS 的复杂 WebGL、3D 或重视频可用 `media`。
+> **v5.2 早晚批构建规范（2026-12-19 起，旧日期沿用原规则）**
+> 1. 早晚各 5–8 条，目标各 7 条。每批 App 1–3、macOS 1–3、Web 1–4。标准早批按 2 / 2 / 3 配置，晚批参照早批实际用量，全天目标 4 / 3 / 7。每批至少 4 类、单类 ≤2，全天至少 5 类、单类 ≤3。
+> 2. 每批交互 ≥3、界面 ≥3、兼具 ≤2，兼具同时计入前两项。5 条短批改为交互和界面各 ≥2、Web ≤3、macOS 目标 1。无批次构建要求 App ≥3、macOS ≥2、Web ≤8、交互 ≥4、界面 ≥3、兼具 ≤2。
+> 3. 选题每批至少 3 条 `hybrid`（原图对照与复刻）或 `demo`（复刻、色板或字阶），全天至少 6 条。App 保留原图原视频。Web/macOS 的复杂原生界面、拟物图标、WebGL、3D 或重视频可用 `media`。
 > 4. 有 `demo_html` 就附独立 `<style>`、实际联动的 `knobs` 和可运行的 `<!--code-->`。HTML ≥ 320 字符，关键代码至少 4 行不同的有效代码且合计 ≥ 40 字符。
 > 5. 构建、验真并严格入库后执行 P2 补标。参见[选题规范](../../docs/design-inspiration.md)和[双模型协议](../../docs/dual-llm-protocol.md)。
 
@@ -21,7 +21,7 @@ python3 tools/stage.py "$DATE" --batch "$BATCH" next
 
 | 阶段 | 操作与检查 |
 | --- | --- |
-| pick | `python3 tools/fetch_pool.py --date "$DATE" --batch "$BATCH" --target 7 --prefs-db "$PREFS_DB"`。按 `source_quotas` 核对近 7 天用量，每批保留 2 个探索位，优先近 21 天未出现的站点，每组 ≤3 条。晚批补足当天欠缺的类别。 |
+| pick | `python3 tools/fetch_pool.py --date "$DATE" --batch "$BATCH" --target 7 --prefs-db "$PREFS_DB"`。核对 `source_quotas`、`kind_quota` 和 `warnings`，每批留 2 个近 21 天未出现的探索位，每组 ≤3 条。晚批按 `today_kind_counts`、`today_category_counts`、`today_subtopic_counts` 补位。 |
 | assets | `directory` 必须进入具体组件或作品子页。记录子页 URL，按下文截取局部证据。入口、筛选列表或登录页只能用来找作品。取样失败换备选并复核配额。 |
 | webdemo | P0 必跑 `prompts/grok-blueprint.md`，提交 `spec` 再编码。按 `craft-demo.md` 制作，验真后按 `visual-critic.md` 评审，修订稿必须复验。 |
 | build | 按下文补齐每条的分析字段，运行 `python3 build.py "$DATE" --batch "$BATCH" --blocks "$DIR/blocks" --export-feed "$DIR/feed.json" --check`。 |
@@ -52,7 +52,7 @@ design/
   src/<key>/           抓取的 index.html / all.css / shot.png（原始资料，不发布）
   design-feedback.js   兼容历史页面的反馈脚本
 ```
-不同批次不得共用 blocks 目录。`design-history.json` 只替换同日同批，保留 120 批。过去 30 天和当日其他批次的独立站、工具站、具体作品、元素和 key 都不可重复。目录站可选不同作品，7 天默认 3 条、高分上限 6 条，普通站每日 1 条，高分且配置允许的目录每日最多 3 条。
+不同批次不得共用 blocks 目录。`design-history.json` 只替换同日同批，保留 120 批，记录 `kinds` 和 `subtopics`。过去 30 天和当日其他批次的独立站、工具站、具体作品、元素和 key 都不可重复。普通目录 7 天默认 3 条、高分上限 6 条，默认每日 1 条。Mobbin 7 天 ≤14、每日 ≤4、每批 ≤2。MacMenuBar、macOSicons 各 7 天 ≤4。
 
 ## block 文件格式
 ```html
@@ -61,11 +61,15 @@ design/
 <!--code--> 完整的多行复用片段 <!--/code-->
 ```
 - 每条都写至少两项实质 `params`，注明实测或估算，填实 `design_principle` 和 `adapt_notes`。交互类同时写 `how` 和 `fresh`，分析字段各至少 8 个文字或数字。
+- `interaction`、`motion` 或 `focus=交互` 必须有状态变化。含 `demo_html` 时缺少动效或交互特征会报 `static_interaction_demo`。录屏应覆盖触发和响应。
+- `card` 和 `subtopic="iconography"` 展示单件造型与光影。每天至少一件图标或徽章，轮换卡片与配色。配色提供完整可迁移色板或真实用色卡片，纯色板可省略 `demo_html`，直接使用 `token` 舞台。
 - `color_surface` 必填 `palette` ≥ 3 色，如 `["#141416","#f5f5f7",{"hex":"#4270cc","role":"accent"}]`。`typography` 必填 `type_scale` ≥ 2 阶，如 `[{"size":"24px","weight":600},{"size":"16px","weight":400}]`。只填本条真实取样的数值。
 - 需要「重播」时，给 demo 根元素加 `data-replay`，动画写在 `.play` 下，并放一个 `<button class="replay">`。外壳会在 demo 进入视口时自动加 `.play`，点按钮会重新触发；JS 动画监听 `replay` 事件。
 - build 会自动给每块加上 `data-site` / `data-url` 和空的 `.df-stars` / `.df-fav`，不要手写。
 
 ## Web 和 macOS 每条聚焦一个元素
+
+macOS 先按 `sample_sources[].target_ui` 确认窗口、标题栏、菜单栏弹层、HUD 或桌面图标。若主体是官网营销 Hero 标题或标语，按 `marketing_hero_rejected` 退回重采。
 
 1. 读取子页证据包中的 `tokens.json` 和 `dom_excerpt.html`，按实际取样范围拆解。若站点属于目录，构建和入库都会检查最终 URL。
 2. 对照 `crop.png` 标识形态、状态与可复制的参数，缺失项标为估算。
@@ -75,7 +79,9 @@ design/
 4. 复刻：色值、时长、缓动尽量照抄源码，并在 params 里注明出处；自己加的效果（比如数字滚动）要明确写成「demo 增强」。
 5. 版权：不用对方的 logo 和图标文件，用文字或 CSS 图形占位；原站链接只作次要小链接。
 
-## App（Mobbin）
+## App（Mobbin 与 app_curated）
+独立 iOS 应用与移动目录只取真实界面原图或手势录屏。使用 Mobbin 时，同批 `name` 以 ` · ` 分隔的首段必须是不同品牌。
+
 1. 用 `user-Mobbin` 连接器的 `search_screens` 或 `search_flows`（platform=ios），每次查询只描述一个界面。例：`"bottom sheet modal with grabber and action buttons"`、`"onboarding screen with page indicator dots and continue button"`、`"segmented control tab switcher"`。task_intent 和 output_destination=code 在同一任务里要保持一致。
 2. 一定要看返回的图片再选（只看元数据不算数），挑和用户口味相符的：灰阶、圆角、克制。记下 `mobbin_url` 和 `app_name`。
 3. 使用具体详情页的原图或原视频，首屏为 `media`，不伪造交互。外置视频使用 `.mp4`，附封面。
@@ -117,7 +123,7 @@ pg = await b.new_page(viewport={'width':390,'height':844}, has_touch=True)
 - **可复制给 AI**：含复刻的 Web/macOS block 必须有 `<!--code-->...<!--/code-->` 最小可运行片段。外壳提供「复制代码」「复制给 AI」按钮（后者会加一句提示前缀）。
 - **手机默认折叠（用户 2026-11-02）**：怎么操作/为什么新鲜、关键参数、可调参数、关键代码一律 `<details>` **不要**加 `open`；卡片主信息顺序：标题 → demo → 简介/tags → 缩略图+链接 → 打分收藏，折叠块放后面。
 
-App 仍用 Mobbin 原图/原视频，不复刻，不要求 knobs/code。
+App 使用原图或原视频，不复刻，不要求 knobs/code。
 
 ## ★ 每期必带好看的卡片（用户 2026-11-02）
 不要只推动画/交互。每天至少 1 条以**卡片、图标、标签的样式和长相**为主（界面类）：圆角、描边、阴影层级、材质、印章/贴纸/盒卡等。Lthero 专场优先推视觉向（steam-case、repo-tab、polaroid、stamp、tape、sticker）；普通池和 App 也要刻意挑好看的卡面。在选题记录中注明本期卡片条。

@@ -1,5 +1,4 @@
-# DiaoDaily 设计灵感 v5 · 多维度灵感池配置
-# 规则（2026-12-12 起）：
+# DiaoDaily 设计灵感 v5.2 · 多维度灵感池配置（2026-12-19 起）
 # - 早晚两批目标各 7 条（允许 5–8），每批 ≥4 类、单类 ≤2 条，全天 ≥5 类、单类 ≤3 条；
 # - 8 大标准分类：motion / interaction / card / color_surface / typography / layout / navigation / component；
 # - 聚焦单元素复刻：capture_mode 支持 media（高清截图/短录屏）、hybrid（实拍 + 高保真双模型复刻）、demo（纯交互/token 舞台）；
@@ -11,6 +10,28 @@ batch_target: 7
 batch_min: 5
 batch_max: 8
 
+kind_quota:
+  batch:
+    App:   {min: 1, target: 2, max: 3}
+    macOS: {min: 1, target: 2, max: 3}
+    Web:   {min: 1, target: 3, max: 4}
+  daily:
+    App:   {min: 3, target: 4, max: 5}
+    macOS: {min: 2, target: 3, max: 4}
+    Web:   {min: 4, target: 7, max: 8}
+
+focus_quota:
+  batch_min_ix: 3
+  batch_min_ui: 3
+  batch_max_both: 2
+  min_ix: 4
+  min_ui: 3
+  max_both: 2
+
+subtopic_quota:
+  iconography_per_day: 1
+  priority_categories: [card, color_surface]
+
 source_quota:
   window_days: 7                 # 含目标日在内的自然日
   direct_weekly: 1
@@ -21,7 +42,8 @@ source_quota:
   max_per_group: 3
   exploration_slots: 2
   exploration_days: 21
-  min_reproductions: 4
+  min_reproductions: 3
+  daily_min_reproductions: 6
   blacklist: []                  # 站名、slug 或域名
 
 category_quota:
@@ -47,13 +69,16 @@ sources:
     ui_elements_url: https://mobbin.com/browse/ios/ui-elements
     source_type: directory
     favorite_daily: 3
-    kind: Web
-    categories: [component, navigation, card, interaction, layout]
-    capture_mode: hybrid
+    kind: App
+    categories: [interaction, card, navigation, component, color_surface, layout, motion]
+    capture_mode: media
+    weekly_limit: 14
+    daily_limit: 4
+    batch_limit: 2
     priority: 1
-    kinds: [App, Web, macOS]
+    kinds: [App]
     prefer_collections: true
-    notes: "优先读取用户 Mobbin Collections（mobbin list_collections / get_collection_contents），进入具体 screen/flow 取样。Web 复刻，App 只用原图或原视频。"
+    notes: "优先读取用户 Mobbin Collections，进入具体 iOS screen/flow 取原图或原视频。同批须选不同 App 品牌。"
     queries:
       - "bottom sheet modal with grabber and action buttons"
       - "onboarding flow with interactive cards and smooth transition"
@@ -64,11 +89,37 @@ sources:
       - "clean editorial profile card with subtle shadow"
       - "settings screen with tactile toggle and micro copy"
       - "minimal dark and light theme color palette surface"
-      - "bold editorial typography hero layout hierarchy"
+      - "iOS translucent grouped settings surfaces semantic color palette"
+      - "stacked wallet cards rounded corners depth and layered shadow"
+      - "home screen widget iconography app badges and tactile glyphs"
+      - "swipe to archive gesture threshold and spring snap feedback"
       - "analytics dashboard metric card and minimal chart"
       - "empty state illustration and loading skeleton feedback"
       - "floating bottom tab bar navigation transition"
       - "payment confirmation checkmark micro animation"
+
+  app_curated:
+    priority: 1
+    kind: App
+    capture_mode: media
+    notes: "取移动端真实屏幕或手势录屏。目录须进入具体作品，Screenlane 跳转后按 Page Flows 落地页去重。"
+    sites:
+      - {name: "ScreensDesign", url: "https://screensdesign.com", focus: "移动端信息卡与表面色阶", categories: [card, layout, color_surface], source_type: directory, capture_mode: media}
+      - {name: "Screenlane", url: "https://screenlane.com", focus: "移动端真实组件与界面流", categories: [component, card, navigation], source_type: directory, capture_mode: media}
+      - {name: "Page Flows", url: "https://pageflows.com", focus: "流程跳转与返回手势", categories: [navigation, interaction, motion], source_type: directory, capture_mode: media}
+      - {name: "Ripplix", url: "https://www.ripplix.com/", focus: "真实应用微交互录屏", categories: [motion, interaction], source_type: directory, capture_mode: media}
+      - {name: "Pttrns", url: "https://www.pttrns.com", focus: "分组列表与筛选控件", categories: [component, layout, navigation], source_type: directory, capture_mode: media}
+      - {name: "Framebin", url: "https://framebin.co", focus: "真实应用的空状态与登录卡", categories: [card, component, color_surface], source_type: directory, capture_mode: media}
+      - {name: "Gummble", url: "https://gummble.com", focus: "从搜索到结算的状态切换", categories: [interaction, navigation, layout], source_type: directory, capture_mode: media}
+      - {name: "before.click", url: "https://before.click", focus: "iOS 引导流程与订阅卡", categories: [card, layout, typography], source_type: directory, capture_mode: media}
+      - {name: "Paywall Screens", url: "https://www.paywallscreens.com", focus: "订阅卡的层级、强调色与选中态", categories: [card, color_surface, component], source_type: directory, capture_mode: media}
+      - {name: "iOS Icon Gallery", url: "https://www.iosicongallery.com", focus: "单枚图标的负形、光泽与渐变", categories: [component, color_surface], source_type: directory, capture_mode: media, subtopic: iconography}
+      - {name: "Halide", url: "https://halide.cam", focus: "取景器曝光滑杆与手势反馈", categories: [interaction, component], source_type: direct, capture_mode: media}
+      - {name: "Waterllama", url: "https://waterllama.com", focus: "进度填色与饮水徽章", categories: [motion, color_surface, component], source_type: direct, capture_mode: media, subtopic: iconography}
+      - {name: "Gentler Streak", url: "https://gentlerstories.com/gentlerstreak", focus: "运动强度曲线和恢复建议卡", categories: [card, color_surface], source_type: direct, capture_mode: media}
+      - {name: "Structured", url: "https://structured.app", focus: "纵向日程轴与任务展开", categories: [layout, card, interaction], source_type: direct, capture_mode: media}
+      - {name: "Stoic", url: "https://www.getstoic.com", focus: "心情量表与阅读字阶", categories: [typography, component], source_type: direct, capture_mode: media}
+      - {name: "Darkroom", url: "https://darkroom.co", focus: "照片曲线控制点与暗色调色面板", categories: [interaction, color_surface], source_type: direct, capture_mode: media}
 
   web_curated:
     priority: 1
@@ -88,13 +139,13 @@ sources:
     priority: 1
     kind: Web
     sites:
-      - {name: "Rauno Freiberg", url: "https://rauno.me/craft", focus: "顶级前端交互工艺", categories: [interaction, motion], source_type: direct, capture_mode: hybrid}
-      - {name: "Emil Kowalski", url: "https://emilkowal.ski", focus: "抽屉/Toast/弹簧微动效", categories: [interaction, motion, component], source_type: direct, capture_mode: hybrid}
+      - {name: "Rauno Freiberg", url: "https://rauno.me/craft", focus: "顶级前端交互工艺", categories: [interaction, motion], source_type: directory, capture_mode: hybrid}
+      - {name: "Emil Kowalski", url: "https://emilkowal.ski", focus: "抽屉/Toast/弹簧微动效", categories: [interaction, motion, component], source_type: directory, capture_mode: hybrid}
       - {name: "Paco Coursey", url: "https://paco.me", focus: "极简命令面板与排版", categories: [navigation, typography], source_type: direct, capture_mode: hybrid}
-      - {name: "Jakub Krehel", url: "https://jakub.kr", focus: "微交互细节拆解", categories: [motion, interaction], source_type: direct, capture_mode: hybrid}
+      - {name: "Jakub Krehel", url: "https://jakub.kr", focus: "微交互细节拆解", categories: [motion, interaction], source_type: directory, capture_mode: hybrid}
       - {name: "Motion.dev Examples", url: "https://motion.dev/examples", focus: "弹簧曲线与共享元素转场", categories: [motion, interaction], source_type: directory, capture_mode: hybrid}
       - {name: "Easing.dev", url: "https://easing.dev", focus: "缓动曲线体感与微动效对照", categories: [motion], source_type: tool, capture_mode: hybrid}
-      - {name: "Jhey", url: "https://craftofui.dev", focus: "前沿 CSS 状态切换与微组件", categories: [component, motion], source_type: direct, capture_mode: hybrid}
+      - {name: "Jhey", url: "https://craftofui.dev", focus: "前沿 CSS 状态切换与微组件", categories: [component, motion], source_type: directory, capture_mode: hybrid}
       - {name: "Rive Community", url: "https://rive.app/community", focus: "交互式状态机与轻量矢量动效", categories: [motion, component], source_type: directory, capture_mode: media}
       - {name: "Dub", url: "https://dub.co", focus: "克制 SaaS 卡片与微动效", categories: [card, motion], source_type: direct, capture_mode: hybrid}
       - {name: "Linear", url: "https://linear.app", focus: "键盘流、命令面板、冷冽质感", categories: [navigation, color_surface, component], source_type: direct, capture_mode: hybrid}
@@ -108,12 +159,10 @@ sources:
     kind: Web
     notes: "优先沉淀结构化 palette[]、WCAG 对比度、渐变纹理与多层阴影材质。"
     sites:
-      - {name: "Dark Mode Design", url: "https://www.darkmodedesign.com", focus: "克制暗色表面层级与对比度", categories: [color_surface, layout], source_type: directory, capture_mode: hybrid}
-      - {name: "Realtime Colors", url: "https://www.realtimecolors.com", focus: "实时 UI 配色体系与明暗对照", categories: [color_surface], source_type: tool, capture_mode: demo}
-      - {name: "Radix Colors", url: "https://www.radix-ui.com/colors", focus: "12 阶语义色板与无障碍对比度", categories: [color_surface], source_type: tool, capture_mode: demo}
+      - {name: "Dark Mode Design", url: "https://www.darkmodedesign.com", focus: "克制暗色表面层级与对比度", categories: [color_surface, layout], source_type: directory, capture_mode: media}
       - {name: "ShaderGradient", url: "https://www.shadergradient.co", focus: "柔和环境渐变与材质光感", categories: [color_surface, motion], source_type: tool, capture_mode: media}
-      - {name: "Curated.design", url: "https://www.curated.design", focus: "高审美色板、网格与品牌质感", categories: [color_surface, layout, card], source_type: directory, capture_mode: hybrid}
-      - {name: "MaxiBestOf", url: "https://maxibestof.one", focus: "精选网页视觉色彩与字体搭配", categories: [color_surface, typography, layout], source_type: directory, capture_mode: hybrid}
+      - {name: "Curated.design", url: "https://www.curated.design", focus: "高审美色板、网格与品牌质感", categories: [color_surface, layout, card], source_type: directory, capture_mode: media}
+      - {name: "MaxiBestOf", url: "https://maxibestof.one", focus: "精选网页视觉色彩与字体搭配", categories: [color_surface, typography, layout], source_type: directory, capture_mode: media}
 
   typography_editorial:
     priority: 1
@@ -132,7 +181,6 @@ sources:
     notes: "覆盖 Bento 卡片墙、完整页面构图、导航条、页脚、OG 卡片与基础组件形态。"
     sites:
       - {name: "BentoGrids", url: "https://bentogrids.com", focus: "Bento 便当盒卡片构图与材质", categories: [card, layout], source_type: directory, capture_mode: hybrid}
-      - {name: "Screenlane", url: "https://screenlane.com", focus: "Web/移动端真实组件与界面流", categories: [component, card, navigation], source_type: directory, capture_mode: hybrid}
       - {name: "SaaSFrame", url: "https://www.saasframe.io", focus: "SaaS 定价卡、空状态与仪表盘", categories: [card, layout, component], source_type: directory, capture_mode: hybrid}
       - {name: "Navbar Gallery", url: "https://www.navbar.gallery", focus: "顶栏、悬浮导航与下拉菜单", categories: [navigation], source_type: directory, capture_mode: hybrid}
       - {name: "Footer.design", url: "https://www.footer.design", focus: "克制页脚排版与信息架构", categories: [navigation, layout], source_type: directory, capture_mode: hybrid}
@@ -146,7 +194,9 @@ sources:
     notes: "补充图标风格语言与高信噪比数据可视化卡片（归入 component / card）。"
     sites:
       - {name: "Phosphor Icons", url: "https://phosphoricons.com", focus: "6 字重统一描边图标系统", categories: [component], source_type: directory, capture_mode: hybrid, subtopic: iconography}
-      - {name: "macOSicons", url: "https://macosicons.com", focus: "拟物与极简桌面图标光影材质", categories: [color_surface, card], source_type: directory, capture_mode: hybrid, subtopic: iconography}
+      - {name: "Lucide Animated", url: "https://lucide-animated.com", focus: "单枚线性图标的路径转场", categories: [component, motion], source_type: directory, capture_mode: hybrid, subtopic: iconography}
+      - {name: "Lordicon", url: "https://lordicon.com", focus: "双色图标的局部动效与状态过渡", categories: [component, motion], source_type: directory, capture_mode: hybrid, subtopic: iconography}
+      - {name: "Iconoir", url: "https://iconoir.com", focus: "单个符号的负形与断笔处理", categories: [component], source_type: directory, capture_mode: hybrid, subtopic: iconography}
       - {name: "Tremor", url: "https://tremor.so", focus: "克制仪表盘 KPI 卡片与迷你折线图", categories: [card, component], source_type: directory, capture_mode: hybrid, subtopic: data_viz}
       - {name: "Observable", url: "https://observablehq.com/explore", focus: "交互式数据图形与可读性标注", categories: [card, interaction], source_type: directory, capture_mode: hybrid, subtopic: data_viz}
       - {name: "Datawrapper River", url: "https://river.datawrapper.de", focus: "登录后进入单张图表取样，关注配色与排印", categories: [typography, color_surface, card], source_type: directory, capture_mode: hybrid, subtopic: data_viz}
@@ -155,27 +205,48 @@ sources:
   macos_apps:
     priority: 1
     kind: macOS
-    notes: "对照桌面实拍复刻单个窗口、菜单栏或胶囊控件，禁止脑补素白线框。"
+    notes: "仅取真实 macOS 桌面 UI。复杂窗口、拟物图标与原生材质保留原图或录屏。"
     apps:
-      - {name: "Raycast", url: "https://www.raycast.com", focus: "命令面板、快捷键 kbd、插件扩展视图", categories: [navigation, interaction], source_type: direct, capture_mode: hybrid}
-      - {name: "CleanShot X", url: "https://cleanshot.com", focus: "悬浮截图工具条、快速标注、圆角阴影", categories: [component, color_surface], source_type: direct, capture_mode: hybrid}
-      - {name: "Alcove", url: "https://tryalcove.com", focus: "刘海灵动岛展开交互与音频胶囊", categories: [motion, interaction], source_type: direct, capture_mode: hybrid}
-      - {name: "Things 3", url: "https://culturedcode.com/things", focus: "原生三层柔影、快捷展开收起", categories: [card, color_surface], source_type: direct, capture_mode: hybrid}
-      - {name: "Screen Studio", url: "https://screen.studio", focus: "桌面录屏时间轴缩放与自动跟随", categories: [motion, interaction], source_type: direct, capture_mode: media}
-      - {name: "Bike Outliner", url: "https://www.hogbaysoftware.com/bike", focus: "大纲打字机聚焦与平滑行切换", categories: [interaction, typography], source_type: direct, capture_mode: hybrid}
-      - {name: "Orbit", url: "https://orbit.app", focus: "原生菜单栏 popover 与轻量状态切换", categories: [navigation, component], source_type: direct, capture_mode: hybrid}
-      - {name: "Craft", url: "https://www.craft.do", focus: "macOS 原生文档卡片与毛玻璃侧栏", categories: [card, color_surface, navigation], source_type: direct, capture_mode: hybrid}
-      - {name: "Amie", url: "https://amie.so", focus: "日程块拖拽、番茄钟与播放卡片", categories: [interaction, card], source_type: direct, capture_mode: hybrid}
-      - {name: "Superhuman", url: "https://superhuman.com", focus: "快捷键 Toast HUD 与命令流", categories: [component, interaction], source_type: direct, capture_mode: hybrid}
-      - {name: "Bear", url: "https://bear.app", focus: "编辑式 Markdown 排版与暖调阅读主题", categories: [typography, color_surface], source_type: direct, capture_mode: hybrid}
-      - {name: "DaisyDisk", url: "https://daisydiskapp.com", focus: "旭日图磁盘可视化与流畅下钻动效", categories: [color_surface, motion], source_type: direct, capture_mode: hybrid, subtopic: data_viz}
-      - {name: "Flighty", url: "https://flighty.com", focus: "实况航班进度卡与等宽数字层级", categories: [card, typography], source_type: direct, capture_mode: hybrid}
-      - {name: "Granola", url: "https://granola.ai", focus: "克制会议笔记界面与底部胶囊状态变形", categories: [component, interaction], source_type: direct, capture_mode: hybrid}
-      - {name: "Zed", url: "https://zed.dev", focus: "极简高密度代码工作台与冷灰配色", categories: [color_surface, layout], source_type: direct, capture_mode: hybrid}
-      - {name: "Ghostty", url: "https://ghostty.org", focus: "原生终端标题栏融合与等宽排印美学", categories: [typography, color_surface], source_type: direct, capture_mode: hybrid}
-      - {name: "Klack", url: "https://tryklack.com", focus: "极致拟物微界面与物理质感细节", categories: [color_surface, component], source_type: direct, capture_mode: hybrid}
-      - {name: "Nova", url: "https://nova.app", focus: "原生 macOS 工具栏材质与侧栏图标语言", categories: [navigation, color_surface], source_type: direct, capture_mode: hybrid}
-      - {name: "MacMenuBar", url: "https://macmenubar.com", focus: "菜单栏微工具弹出面板灵感索引", categories: [navigation, component], source_type: directory, capture_mode: hybrid}
+      - {name: "Raycast", url: "https://www.raycast.com", focus: "命令面板、快捷键 kbd、插件扩展视图", categories: [navigation, interaction], source_type: direct, capture_mode: hybrid, target_ui: "启动器窗口、搜索框与快捷键提示。禁采官网营销 Hero 标题或标语。"}
+      - {name: "CleanShot X", url: "https://cleanshot.com", focus: "悬浮截图工具条、快速标注、圆角阴影", categories: [component, color_surface], source_type: direct, capture_mode: media, target_ui: "悬浮截图工具条、快速标注、圆角阴影。禁采官网营销 Hero 标题或标语。"}
+      - {name: "Alcove", url: "https://tryalcove.com", focus: "刘海灵动岛展开交互与音频胶囊", categories: [motion, interaction], source_type: direct, capture_mode: hybrid, target_ui: "桌面刘海胶囊的展开与播放控制。禁采官网营销 Hero 标题或标语。"}
+      - {name: "Things 3", url: "https://culturedcode.com/things", focus: "原生三层柔影、快捷展开收起", categories: [card, color_surface], source_type: direct, capture_mode: hybrid, target_ui: "任务窗口卡片展开与三层投影。禁采官网营销 Hero 标题或标语。"}
+      - {name: "Screen Studio", url: "https://screen.studio", focus: "桌面录屏时间轴缩放与自动跟随", categories: [motion, interaction], source_type: direct, capture_mode: media, target_ui: "桌面录屏时间轴缩放与自动跟随。禁采官网营销 Hero 标题或标语。"}
+      - {name: "Bike Outliner", url: "https://www.hogbaysoftware.com/bike", focus: "大纲打字机聚焦与平滑行切换", categories: [interaction, typography], source_type: direct, capture_mode: hybrid, target_ui: "大纲窗口当前行聚焦和切换。禁采官网营销 Hero 标题或标语。"}
+      - {name: "Orbit", url: "https://orbit.app", focus: "原生菜单栏 popover 与轻量状态切换", categories: [navigation, component], source_type: direct, capture_mode: hybrid, target_ui: "原生菜单栏 popover 与轻量状态切换。禁采官网营销 Hero 标题或标语。"}
+      - {name: "Craft", url: "https://www.craft.do", focus: "macOS 原生文档卡片与毛玻璃侧栏", categories: [card, color_surface, navigation], source_type: direct, capture_mode: media, target_ui: "macOS 原生文档卡片与毛玻璃侧栏。禁采官网营销 Hero 标题或标语。"}
+      - {name: "Amie", url: "https://amie.so", focus: "日程块拖拽、番茄钟与播放卡片", categories: [interaction, card], source_type: direct, capture_mode: hybrid, target_ui: "日历窗口的日程卡拖拽。禁采官网营销 Hero 标题或标语。"}
+      - {name: "Superhuman", url: "https://superhuman.com", focus: "快捷键 Toast HUD 与命令流", categories: [component, interaction], source_type: direct, capture_mode: hybrid, target_ui: "邮件窗口的快捷键 HUD。禁采官网营销 Hero 标题或标语。"}
+      - {name: "Bear", url: "https://bear.app", focus: "编辑式 Markdown 排版与暖调阅读主题", categories: [typography, color_surface], source_type: direct, capture_mode: media, target_ui: "编辑窗口的段落层级与暖色侧栏。禁采官网营销 Hero 标题或标语。"}
+      - {name: "DaisyDisk", url: "https://daisydiskapp.com", focus: "旭日图磁盘可视化与流畅下钻动效", categories: [color_surface, motion], source_type: direct, capture_mode: media, subtopic: data_viz, target_ui: "磁盘窗口旭日图的下钻过渡。禁采官网营销 Hero 标题或标语。"}
+      - {name: "Flighty", url: "https://flighty.com", focus: "实况航班进度卡与等宽数字层级", categories: [card, typography], source_type: direct, capture_mode: media, target_ui: "实况航班进度卡与等宽数字层级。禁采官网营销 Hero 标题或标语。"}
+      - {name: "Granola", url: "https://granola.ai", focus: "克制会议笔记界面与底部胶囊状态变形", categories: [component, interaction], source_type: direct, capture_mode: hybrid, target_ui: "会议笔记窗口的底部录音胶囊。禁采官网营销 Hero 标题或标语。"}
+      - {name: "Zed", url: "https://zed.dev", focus: "极简高密度代码工作台与冷灰配色", categories: [color_surface, layout], source_type: direct, capture_mode: media, target_ui: "编辑器窗口的标签栏与冷灰面板。禁采官网营销 Hero 标题或标语。"}
+      - {name: "Ghostty", url: "https://ghostty.org", focus: "原生终端标题栏融合与等宽排印美学", categories: [typography, color_surface], source_type: direct, capture_mode: media, target_ui: "原生终端标题栏融合与等宽排印美学。禁采官网营销 Hero 标题或标语。"}
+      - {name: "Klack", url: "https://tryklack.com", focus: "极致拟物微界面与物理质感细节", categories: [color_surface, component], source_type: direct, capture_mode: media, target_ui: "偏好窗口键帽与拟物按压质感。禁采官网营销 Hero 标题或标语。"}
+      - {name: "Nova", url: "https://nova.app", focus: "原生 macOS 工具栏材质与侧栏图标语言", categories: [navigation, color_surface], source_type: direct, capture_mode: media, target_ui: "原生 macOS 工具栏材质与侧栏图标语言。禁采官网营销 Hero 标题或标语。"}
+      - {name: "MacMenuBar", url: "https://macmenubar.com", focus: "菜单栏微工具弹出面板灵感索引", categories: [navigation, component], source_type: directory, capture_mode: hybrid, weekly_limit: 4, target_ui: "单款工具的菜单栏 popover、锚点与选中态。禁采官网营销 Hero 标题或标语。"}
+      - {name: "macOSicons", url: "https://macosicons.com", focus: "单枚桌面图标的光影与拟物材质", categories: [component, color_surface], source_type: directory, capture_mode: media, subtopic: iconography, weekly_limit: 4, target_ui: "单枚桌面图标的光影与拟物材质。禁采官网营销 Hero 标题或标语。"}
+      - {name: "MenuBarApps", url: "https://www.macosmenubar.com", focus: "具体菜单栏工具的弹出面板与状态点", categories: [navigation, component, interaction], source_type: directory, capture_mode: hybrid, target_ui: "具体菜单栏工具的弹出面板与状态点。禁采官网营销 Hero 标题或标语。"}
+      - {name: "DesignOps Mac Apps", url: "https://designops.world/apps", focus: "单款应用窗口的工具栏与侧栏布局", categories: [layout, navigation], source_type: directory, capture_mode: hybrid, target_ui: "单款应用窗口的工具栏与侧栏布局。禁采官网营销 Hero 标题或标语。"}
+      - {name: "MacUpdate", url: "https://www.macupdate.com", focus: "单款原生应用的窗口截图与检查器面板", categories: [layout, component], source_type: directory, capture_mode: media, target_ui: "单款原生应用的窗口截图与检查器面板。禁采官网营销 Hero 标题或标语。"}
+      - {name: "Setapp", url: "https://setapp.com/apps", focus: "进入 Mac 应用详情查找桌面实拍", categories: [card, interaction, color_surface], source_type: directory, capture_mode: hybrid, target_ui: "桌面浮窗卡片、状态切换和材质。禁采官网营销 Hero 标题或标语。"}
+      - {name: "MacStories", url: "https://www.macstories.net", focus: "从单篇 Mac 应用评测中取样", categories: [navigation, typography, motion], source_type: directory, capture_mode: media, target_ui: "原生窗口的侧栏、排印或导航转场录屏。禁采官网营销 Hero 标题或标语。"}
+      - {name: "Dato", url: "https://sindresorhus.com/dato", focus: "菜单栏日历浮窗的时区切换", categories: [interaction, navigation, card], source_type: direct, capture_mode: hybrid, target_ui: "菜单栏日历浮窗的时区切换。禁采官网营销 Hero 标题或标语。"}
+      - {name: "Shottr", url: "https://shottr.cc", focus: "截图标注悬浮工具栏与放大镜", categories: [component, interaction], source_type: direct, capture_mode: hybrid, target_ui: "截图标注悬浮工具栏与放大镜。禁采官网营销 Hero 标题或标语。"}
+      - {name: "IINA", url: "https://iina.io", focus: "播放器窗口的半透明控制条与音量浮层", categories: [motion, color_surface, component], source_type: direct, capture_mode: media, target_ui: "播放器窗口的半透明控制条与音量浮层。禁采官网营销 Hero 标题或标语。"}
+      - {name: "Transmit", url: "https://panic.com/transmit/", focus: "文件窗口双栏与传输进度反馈", categories: [layout, interaction], source_type: direct, capture_mode: media, target_ui: "文件窗口双栏与传输进度反馈。禁采官网营销 Hero 标题或标语。"}
+      - {name: "Alfred", url: "https://www.alfredapp.com", focus: "启动器窗口键盘选中态与热键提示", categories: [navigation, interaction], source_type: direct, capture_mode: hybrid, target_ui: "启动器窗口键盘选中态与热键提示。禁采官网营销 Hero 标题或标语。"}
+      - {name: "Paste", url: "https://pasteapp.io", focus: "剪贴板卡片的横向滚动与预览", categories: [card, motion, color_surface], source_type: direct, capture_mode: hybrid, target_ui: "剪贴板卡片的横向滚动与预览。禁采官网营销 Hero 标题或标语。"}
+      - {name: "iStat Menus", url: "https://bjango.com/mac/istatmenus/", focus: "菜单栏状态条与展开的监控图表卡", categories: [component, card], source_type: direct, capture_mode: media, subtopic: data_viz, target_ui: "菜单栏状态条与展开的监控图表卡。禁采官网营销 Hero 标题或标语。"}
+      - {name: "Kaleidoscope", url: "https://kaleidoscope.app", focus: "差异对照窗口的色块连接与行号对齐", categories: [layout, color_surface], source_type: direct, capture_mode: media, target_ui: "差异对照窗口的色块连接与行号对齐。禁采官网营销 Hero 标题或标语。"}
+      - {name: "TablePlus", url: "https://tableplus.com", focus: "数据表格窗口的行选中与单元格编辑", categories: [interaction, layout], source_type: direct, capture_mode: media, target_ui: "数据表格窗口的行选中与单元格编辑。禁采官网营销 Hero 标题或标语。"}
+      - {name: "Rectangle", url: "https://rectangleapp.com", focus: "窗口吸附预览与菜单图符", categories: [motion, navigation], source_type: direct, capture_mode: hybrid, target_ui: "窗口吸附预览与菜单图符。禁采官网营销 Hero 标题或标语。"}
+      - {name: "CotEditor", url: "https://coteditor.com", focus: "原生编辑窗口的行号栏与字体层级", categories: [typography, layout], source_type: direct, capture_mode: media, target_ui: "原生编辑窗口的行号栏与字体层级。禁采官网营销 Hero 标题或标语。"}
+      - {name: "Soulver", url: "https://soulver.app", focus: "计算窗口的结果侧栏与等宽数字", categories: [typography, color_surface], source_type: direct, capture_mode: media, target_ui: "计算窗口的结果侧栏与等宽数字。禁采官网营销 Hero 标题或标语。"}
+      - {name: "PopClip", url: "https://www.popclip.app", focus: "文本选择浮条的定位与操作图标", categories: [component, interaction], source_type: direct, capture_mode: hybrid, target_ui: "文本选择浮条的定位与操作图标。禁采官网营销 Hero 标题或标语。"}
+      - {name: "Ulysses", url: "https://ulysses.app", focus: "写作窗口三栏切换与段落聚焦", categories: [navigation, typography], source_type: direct, capture_mode: media, target_ui: "写作窗口三栏切换与段落聚焦。禁采官网营销 Hero 标题或标语。"}
+      - {name: "MindNode", url: "https://www.mindnode.com", focus: "脑图画布节点折叠与分支着色", categories: [motion, interaction, color_surface], source_type: direct, capture_mode: media, target_ui: "脑图画布节点折叠与分支着色。禁采官网营销 Hero 标题或标语。"}
 
   component_libraries:
     priority: 1
@@ -203,15 +274,12 @@ sources:
       - {name: "userinterface.wiki", url: "https://www.userinterface.wiki/", focus: "状态反馈的细节原则", categories: [interaction, component], source_type: directory, capture_mode: hybrid}
       - {name: "UI Labs", url: "https://www.uilabs.dev", focus: "单个手势动画实验", categories: [interaction, motion], source_type: directory, capture_mode: hybrid}
       - {name: "Benji Taylor", url: "https://benji.org", focus: "界面材质与细腻反馈", categories: [color_surface, interaction], source_type: direct, capture_mode: hybrid}
-      - {name: "Ripplix", url: "https://www.ripplix.com/", focus: "真实应用微交互录屏", categories: [motion, interaction], source_type: directory, capture_mode: hybrid}
 
   product_flows:
     priority: 1
     kind: Web
     sites:
       - {name: "Nicelydone", url: "https://nicelydone.club", focus: "登录后工作台细节", categories: [layout, component], source_type: directory, capture_mode: hybrid}
-      - {name: "Page Flows", url: "https://pageflows.com", focus: "流程跳转与返回路径", categories: [navigation, interaction], source_type: directory, capture_mode: hybrid}
-      - {name: "ScreensDesign", url: "https://screensdesign.com", focus: "移动端信息卡", categories: [card, layout], source_type: directory, capture_mode: hybrid}
       - {name: "SaaS Interface", url: "https://saasinterface.com", focus: "控制台列表与面板", categories: [layout, navigation], source_type: directory, capture_mode: hybrid}
       - {name: "Growth.Design", url: "https://growth.design/case-studies", focus: "具体案例的引导步骤", categories: [interaction, navigation], source_type: directory, capture_mode: hybrid}
       - {name: "Built for Mars", url: "https://builtformars.com", focus: "流程中的用户决策点", categories: [interaction, component], source_type: directory, capture_mode: hybrid}
@@ -223,8 +291,11 @@ sources:
 
   color_tools:
     priority: 1
+    notes: "提取完整可迁移配色体系与材质应用，必填 palette[]，纯色板走 token 舞台，禁采工具站营销标题。"
     kind: Web
     sites:
+      - {name: "Realtime Colors", url: "https://www.realtimecolors.com", focus: "实时 UI 配色体系与明暗对照", categories: [color_surface], source_type: tool, capture_mode: demo}
+      - {name: "Radix Colors", url: "https://www.radix-ui.com/colors", focus: "12 阶语义色板与无障碍对比度", categories: [color_surface], source_type: tool, capture_mode: demo}
       - {name: "tweakcn", url: "https://tweakcn.com", focus: "语义主题与组件联动", categories: [color_surface], source_type: tool, capture_mode: demo}
       - {name: "Happy Hues", url: "https://www.happyhues.co", focus: "单套色板的层级应用", categories: [color_surface], source_type: directory, capture_mode: demo}
       - {name: "Huemint", url: "https://huemint.com", focus: "界面与品牌色组合", categories: [color_surface], source_type: tool, capture_mode: demo}
@@ -251,9 +322,9 @@ sources:
       - {name: "Vercel Geist", url: "https://vercel.com/geist/introduction", focus: "排版与设计令牌", categories: [typography, component], source_type: directory, capture_mode: hybrid}
       - {name: "GitHub Primer", url: "https://primer.style", focus: "反馈状态与组件规范", categories: [component, interaction], source_type: directory, capture_mode: hybrid}
       - {name: "Shopify Polaris", url: "https://shopify.dev/docs/api/polaris", focus: "管理界面导航与卡片", categories: [navigation, card], source_type: directory, capture_mode: hybrid}
-      - {name: "Lucide", url: "https://lucide.dev", focus: "图标线宽与圆角", categories: [component], source_type: directory, capture_mode: hybrid}
-      - {name: "Tabler Icons", url: "https://tabler.io/icons", focus: "图标格点与描边", categories: [component], source_type: directory, capture_mode: hybrid}
-      - {name: "SVGL", url: "https://svgl.app", focus: "矢量形状与留白比例", categories: [component, color_surface], source_type: directory, capture_mode: hybrid}
+      - {name: "Lucide", url: "https://lucide.dev", focus: "图标线宽与圆角", categories: [component], source_type: directory, capture_mode: hybrid, subtopic: iconography}
+      - {name: "Tabler Icons", url: "https://tabler.io/icons", focus: "图标格点与描边", categories: [component], source_type: directory, capture_mode: hybrid, subtopic: iconography}
+      - {name: "SVGL", url: "https://svgl.app", focus: "矢量形状与留白比例", categories: [component, color_surface], source_type: directory, capture_mode: hybrid, subtopic: iconography}
 
   product_tools:
     priority: 1

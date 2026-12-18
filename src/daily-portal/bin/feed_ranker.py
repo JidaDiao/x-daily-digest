@@ -177,6 +177,14 @@ def _interleave_and_diversify(candidates: list[dict], channel: str, limit: int, 
     recent_authors: deque[str] = deque(maxlen=3)
     recent_clusters: deque[str] = deque(maxlen=4)
     recent_categories: deque[str] = deque(maxlen=2)
+    recent_design_kinds: deque[str] = deque(maxlen=2)
+
+    def design_kind(it):
+        return (it.get("kind") or "").strip().lower()
+
+    for it in previous:
+        if it.get("channel") == "design":
+            recent_design_kinds.append(design_kind(it))
     design_counts = Counter(key for it in previous for key in _design_sources(it))
     last_sources = _design_sources(previous[-1]) if previous else set()
 
@@ -184,7 +192,7 @@ def _interleave_and_diversify(candidates: list[dict], channel: str, limit: int, 
         keys = _design_sources(it)
         return not (keys & last_sources) and all(design_counts[key] < 2 for key in keys)
 
-    def can_take(it: dict, check_cat: bool = True) -> bool:
+    def can_take(it: dict, check_cat: bool = True, check_kind: bool = True) -> bool:
         a = (it.get("author") or "").strip().lower()
         cl = (it.get("event_cluster") or "").strip().lower()
         cat = (it.get("category") or "").strip().lower()
@@ -192,16 +200,38 @@ def _interleave_and_diversify(candidates: list[dict], channel: str, limit: int, 
             return False
         if cl and cl in recent_clusters:
             return False
-        if check_cat and it.get("channel") == "design" and cat and cat in recent_categories:
-            return False
+        if it["channel"] == "design":
+            if check_cat and cat and cat in recent_categories:
+                return False
+            if check_kind and len(recent_design_kinds) == 2:
+                repeated = recent_design_kinds[0]
+                if repeated and repeated == recent_design_kinds[1] == design_kind(it):
+                    return False
         return within_source_cap(it)
 
-    def accept(it: dict):
-        nonlocal last_sources
+    def choose(target, explore):
+        group = [it for it in pool if it["channel"] == target] if target else pool
+        # 同一平台约束下优先探索。先放宽品类，常规候选也无法打散时才放宽平台。
+        groups = ([it for it in group if it.get("_explore_cand")], group) if explore else (group,)
+        for check_kind in (True, False):
+            for options in groups:
+                for check_cat in (True, False):
+                    for it in options:
+                        if can_take(it, check_cat, check_kind):
+                            return it
+        return None
+
+    def accept(it: dict, *, explore=False):
+        nonlocal last_sources, explore_used
+        if it["channel"] == "design":
+            recent_design_kinds.append(design_kind(it))
         last_sources = _design_sources(it)
         design_counts.update(last_sources)
-        picked.append(it)
         pool.remove(it)
+        if explore and it.get("_explore_cand"):
+            it = {**it, "explore": True}
+            explore_used += 1
+        picked.append(it)
         a = (it.get("author") or "").strip().lower()
         cl = (it.get("event_cluster") or "").strip().lower()
         cat = (it.get("category") or "").strip().lower()
@@ -228,52 +258,19 @@ def _interleave_and_diversify(candidates: list[dict], channel: str, limit: int, 
                 if any(x["channel"] == "blog" for x in pool):
                     want_channel = "blog"
 
-        chosen = None
-        # 若到探索槽位（且未超预算），优先选一个探索项
-        if explore_used < explore_budget and slot > 0 and slot % 5 == 4:
-            for it in pool:
-                if it.get("_explore_cand") and (not want_channel or it["channel"] == want_channel) and can_take(it):
-                    chosen = dict(it)
-                    chosen["explore"] = True
-                    explore_used += 1
-                    accept(it)
-                    picked[-1] = chosen
-                    chosen = True
-                    break
-        if chosen is True:
-            continue
-
-        # 正常按目标频道 + 多样性约束挑最高分
-        if want_channel:
-            for it in pool:
-                if it["channel"] == want_channel and can_take(it):
-                    accept(it)
-                    chosen = it
-                    break
-        if not chosen and want_channel:
-            for it in pool:
-                if it["channel"] == want_channel and can_take(it, check_cat=False):
-                    accept(it)
-                    chosen = it
-                    break
-        if not chosen:
-            for it in pool:
-                if can_take(it):
-                    accept(it)
-                    chosen = it
-                    break
-        if not chosen:
-            for it in pool:
-                if can_take(it, check_cat=False):
-                    accept(it)
-                    chosen = it
-                    break
-        # 放宽品类/事件冷却时仍保持设计站点上限。剩余卡片留给下一批。
-        if not chosen and pool:
-            fallback = next((it for it in pool if within_source_cap(it)), None)
-            if fallback is None:
-                break
-            accept(fallback)
+        explore = explore_used < explore_budget and slot % 5 == 4
+        chosen = choose(want_channel, explore)
+        if chosen is None:
+            # 目标频道没有合适的卡时，按常规位补齐，不消耗探索预算。
+            explore = False
+            if want_channel:
+                chosen = choose(None, explore)
+        if chosen is None:
+            # 最后才放宽作者和事件冷却，来源限制始终有效。
+            chosen = next((it for it in pool if within_source_cap(it)), None)
+        if chosen is None:
+            break
+        accept(chosen, explore=explore)
 
     for it in picked:
         it.pop("_explore_cand", None)
@@ -350,7 +347,7 @@ def rank_feed(
     c,
     channel: str = "all",
     limit: int = 8,
-    exclude_ids: list[str] | set[str] | None = None,
+    exclude_ids: list[str] | tuple[str, ...] | set[str] | None = None,
     include_seen: bool = False,
     category: str | None = None,
     asof: datetime.datetime | None = None,
@@ -419,15 +416,23 @@ def rank_feed(
         final, kf, is_exp = _score_row(r, c, fb, now_utc, rules, cat, tags)
         if is_seen:
             final *= 0.75 if st.get("vote") == "like" else 0.85
-        item = {key: r[key] for key in ("item_id", "channel", "source", "url", "author", "event_cluster")}
+        item = {key: r[key] for key in ("item_id", "channel", "source", "kind", "url", "author", "event_cluster")}
         item.update(category=cat, score=round(final, 2), _explore_cand=is_exp and not is_seen,
                     seen_replay=is_seen, state=st, row=r, kf=kf)
         (seen_cands if is_seen else unseen_cands).append(item)
 
-    picked = _interleave_and_diversify(unseen_cands, ch, limit)
+    # exclude 按加载顺序排列。跨页仅接续平台窗口，来源配额从本页重新计算。
+    previous = []
+    if ch in ("design", "all") and excluded and isinstance(exclude_ids, (list, tuple)):
+        tail = c.execute(
+            """SELECT f.channel, f.kind FROM json_each(?) x CROSS JOIN feed_items f ON f.item_id=x.value
+               WHERE f.channel='design' ORDER BY x.key DESC LIMIT 2""", (excluded,),
+        ).fetchall()
+        previous = [dict(row) for row in reversed(tail)]
+    picked = _interleave_and_diversify(unseen_cands, ch, limit, previous=previous)
     if len(picked) < limit and include_seen and seen_cands:
         need = limit - len(picked)
-        picked.extend(_interleave_and_diversify(seen_cands, ch, need, previous=picked))
+        picked.extend(_interleave_and_diversify(seen_cands, ch, need, previous=previous + picked))
 
     seen_picked = sum(x["seen_replay"] for x in picked)
     unseen_after_batch = len(unseen_cands) - (len(picked) - seen_picked)

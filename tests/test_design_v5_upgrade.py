@@ -2,6 +2,7 @@
 """设计收藏馆 /api/vault/*、HMAC Range 媒体流、媒体上传、poor_repro 防误杀、双分融合与 build.py v5 回归测试。"""
 from __future__ import annotations
 
+import datetime
 import io
 import json
 from pathlib import Path
@@ -84,6 +85,24 @@ class DesignV5UpgradeTests(unittest.TestCase):
     def tearDown(self):
         self.c.close()
         shutil.rmtree(self.tmp, ignore_errors=True)
+
+    def test_preference_brief_recent_platform_and_focus_window(self):
+        rows = [
+            ("a", "Web", "交互", "2026-12-12T12:00:00Z", "active"),
+            ("b", "App", "界面", "2026-12-16T12:00:00Z", "active"),
+            ("c", "macOS", "兼具", "2026-12-19T12:00:00Z", "active"),
+            ("d", "Web", "交互", "2026-12-12T11:59:59Z", "active"),
+            ("e", "Web", "交互", "2026-12-19T12:00:01Z", "active"),
+            ("f", "Web", "交互", "2026-12-17T05:00:00Z", "archived"),
+        ]
+        self.c.executemany(
+            "INSERT INTO feed_items(item_id,channel,source,title,kind,focus,ingested_at,status) "
+            "VALUES(?,'design','design','Sample',?,?,?,?)", rows)
+        asof = datetime.datetime.fromisoformat("2026-12-19T20:00:00+08:00")
+        brief = prefs.preference_brief(self.c, asof=asof)
+        self.assertEqual(brief["design_kind_recent"], {"App": 1, "Web": 1, "macOS": 1})
+        self.assertEqual(brief["design_focus_recent"], {"界面": 1, "交互": 1, "兼具": 1})
+        self.assertEqual(sum(brief["design_category_recent"].values()), 3)
 
     def test_vault_pagination_auth_isolation_hmac_range_and_upload(self):
         # 写入 30 条收藏检验真分页不受 25 上限截断

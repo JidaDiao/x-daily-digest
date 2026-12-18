@@ -29,13 +29,14 @@
 1. **公开源每天 5 批**。运行 `src/daily-portal/collectors/run.sh`，默认 `--batch auto`，输出 `items-public-YYYY-MM-DDTHH.json`。每批 ≤40 条，含 GitHub、HN Top/Show、20 站 AI/工程 RSS 及 93 站独立博客池。选取前按 URL 和 ID 对照 14 天入库记录与 7 天其他批次文件。博客每批 ≤2、每日目标 3–6 篇，同站冷却 7 天，`blog_rank ≥ 3.5`。Linux.do 不可用时跳过。
 2. **X 每天 4 批**。Grok Bot 按连续窗口宽收，投递 `items-YYYY-MM-DDTHH.json` 到 VPS `/srv/daily/inbox/x/`。两类文件的 `batch` 与文件名中的上海日期小时一致。禁收 ACG/动画/二次元、安卓去广告、Rust 专题、族谱类和 AI 凑数 listicle。停用周六副业精选。
 3. **Muse 按批终审入库**。读取 `GET /api/preference-brief`，合并去重、中文改写、打分、聚类，用 `POST /api/feed/ingest` 入库。Grok 复核按批打包，默认每日 40 次、最后 8 次留给 P0。缺批不阻塞，补跑用原批次。兜底用 `score.py --date DATE --blog-limit 6 --record-pushed`（先设置 `PREFS_DB`、`DIGESTS_ROOT`）。
-4. **设计灵感 v5 早晚两批**。选题、阶段记录、构建使用相同的 `--batch am` 或 `--batch pm`。各目标 7 条，通常 6–8 条，硬范围 5–8，交互和界面各 ≥2、兼具 ≤2，至少 4 类、单类 ≤2。独立站冷却 30 天，目录按具体作品去重。用 `build.py DATE --batch am --blocks DIR --export-feed FILE --check` 校验，按 [设计规范](docs/design-inspiration.md) 严格入库。无批次的旧构建仍执行原日期规则。
+4. **设计灵感 v5.2 早晚两批**。自 2026-12-19 起，选题、阶段记录、构建使用相同的 `--batch am` 或 `--batch pm`。每批 5–8 条，目标 7 条。App 1–3、macOS 1–3、Web 1–4，全天目标 4 / 3 / 7。交互和界面各 ≥3、兼具 ≤2，5 条短批各 ≥2 且 Web ≤3。每批至少 4 类、单类 ≤2，选题预留 ≥3 条复刻或 token 舞台，轮换卡片与配色，每天 ≥1 条图标。独立站冷却 30 天，目录按具体作品去重。Mobbin 每批 ≤2、每日 ≤4、7 天 ≤14，同批品牌去重。App 取原素材，macOS 只取真实桌面 UI，禁采官网营销 Hero。用 `build.py DATE --batch am --blocks DIR --export-feed FILE --check` 校验，按[设计规范](docs/design-inspiration.md)严格入库。旧日期仍执行原规则。
 5. **周一主题皮肤**。Muse 基于收藏生成皮肤 JSON，推至 `POST /api/theme/weekly`。元素冷却 4 周，色相差 ≥30°，主骨架与单手竖滑手感保持不变。
 
 ---
 
 ## 3. 推荐与反馈闭环（v2）
 
+- **设计平台打散**。设计频道与综合频道连续两张设计卡同平台时，优先选符合来源上限的其他平台高分卡。仅剩同平台时继续出卡。
 - **实时重排**：前端滚动预取 `GET /api/feed` 或 `POST /api/feed`，默认每次 8 条。长会话用 JSON 数组排除已加载 ID，回到前台可用 `POST /api/feed/peek` 探测新料。点 👎 即时上报，下一批预取实时吸收 `learning.py v2` 降权（`author_mute` 单次强降权、`not_interested` 单次细粒度生效、`PENALTY_FLOOR=0.12`、`unvote` 彻底撤销、隐式停留/快划辅助校准）。
 - **已踩不再推**：`dislike` 与 `<=2★` 项在 `feed_ranker.py` 中直接过滤不再出现。
 

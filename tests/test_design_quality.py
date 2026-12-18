@@ -76,6 +76,57 @@ class QualityTests(unittest.TestCase):
                 self.assertFalse(prefs.is_directory_homepage_url("https://example.org/curated"))
                 self.assertTrue(prefs.is_directory_homepage_url("https://refero.design"))
 
+    def test_v52_lists_and_detail_paths_with_and_without_catalog(self):
+        rejected = [
+            "60fps.design/motion", "macosicons.com/editor", "emilkowal.ski", "jakub.kr",
+            "rauno.me/craft", "ui-patterns.com/patterns", "craftofui.dev/work",
+            "www.designspells.com/spells/page/2?order=new", "www.60fps.design/%6dotion/#all",
+        ]
+        allowed = [
+            "ui-patterns.com/patterns/NavigationTabs", "designspells.com/spells/foo",
+            "rauno.me/craft/interaction-design", "emilkowal.ski/ui/building-a-drawer",
+            "60fps.design/motion/spring", "macosicons.com/icons/my-clock", "jakub.kr/work/detail",
+        ]
+        for env in ({}, {"DESIGN_SOURCES_YAML": "/nonexistent/catalog.yaml"}):
+            with mock.patch.dict(os.environ, env):
+                for path in rejected:
+                    self.assertTrue(prefs.is_directory_homepage_url("https://" + path), path)
+                for path in allowed:
+                    self.assertFalse(prefs.is_directory_homepage_url("https://" + path), path)
+        for path in rejected[:6]:
+            r = self.ingest(date="2026-12-19", url="https://" + path)
+            self.assertEqual(r["reasons"], {"directory_homepage_rejected": 1}, path)
+        for path in rejected[:6]:
+            self.assertEqual(self.ingest(date="2026-12-18", url="https://" + path)["inserted"], 1, path)
+
+    def test_v52_static_interaction_gate_uses_effective_date_and_focus(self):
+        static = ("<style>.demo { color: teal; padding: 12px; }</style>"
+                  "<!-- <button> --> <div class='demo'>" + "static layout " * 26 + "</div>")
+        day = "2026-12-19"
+        for fields in ({"category": "motion"}, {"category": "interaction"}, {"focus": "交互"}):
+            rejected = self.ingest(date=day, **fields, **{**HYBRID, "demo_html": static})
+            self.assertEqual(rejected["reasons"], {"static_interaction_demo": 1})
+        self.assertEqual(self.ingest(date=day, category="motion")["inserted"], 1)
+        self.assertEqual(self.ingest(date="2026-12-18", url="https://example.org/old", category="interaction",
+                                     **{**HYBRID, "demo_html": static})["inserted"], 1)
+        self.assertEqual(self.ingest(date=day, item_id="design:retry", url="https://example.org/new",
+                                     focus="交互", **HYBRID)["inserted"], 1)
+        r = self.ingest(item_id="design:retry", url=None, **{**HYBRID, "demo_html": static})
+        self.assertEqual(r["reasons"], {"static_interaction_demo": 1})
+        stored = self.c.execute("SELECT payload FROM feed_items WHERE item_id='design:retry'").fetchone()[0]
+        self.assertEqual(json.loads(stored)["demo_html"], DEMO)
+        for css in ("cursor:pointer", "transition: none", "animation: NONE !important",
+                    "transition-property: none; animation-name: /* no motion */ none; cursor: pointer"):
+            with self.subTest(css=css):
+                demo = static.replace("color: teal", css)
+                rejected = self.ingest(date=day, category="motion", **{**HYBRID, "demo_html": demo})
+                self.assertEqual(rejected["reasons"], {"static_interaction_demo": 1})
+        for feature in ("<button>Go</button>", "<input>", "<script>go()</script>", ".demo:hover {}",
+                        "transition: none; animation: jump .3s", "cursor: pointer; .demo:focus-visible {}",
+                        "transition: all 1s", "animation: jump .3s", "@keyframes jump {}", ":active {}"):
+            p = {**BASE, **HYBRID, "date": day, "demo_html": static + feature, "category": "motion"}
+            self.assertNotIn("static_interaction_demo", prefs.design_quality_issues(BASE["url"], p), feature)
+
     def test_soft_marks_and_legacy_keeps_compatibility(self):
         self.assertEqual(self.ingest(strict=False, url="https://refero.design", params=[])["inserted"], 1)
         p = self.payload()

@@ -72,6 +72,149 @@ class PoolTests(unittest.TestCase):
             self.assertEqual(prefs.is_directory_homepage_url(url), row["source_type"] == "directory", url)
         self.assertTrue(all(prefs.directory_host("https://" + u) for u in required[:16]))
 
+    def test_v52_catalog_and_per_site_metadata(self):
+        candidates = fetch_pool._candidates(self.cfg["sources"])
+        apps = [s for s in candidates if s["kind"] == "App"]
+        macs = [s for s in candidates if s["group"] == "macos_apps"]
+        self.assertGreaterEqual(len(apps), 15)
+        self.assertTrue(all(s["capture_mode"] == "media" for s in apps))
+        self.assertTrue({"Screenlane", "Page Flows", "Ripplix", "ScreensDesign"} <=
+                        {s["name"] for s in apps if s["group"] == "app_curated"})
+        self.assertGreaterEqual(len(macs), 32)
+        self.assertTrue(all(s["kind"] == "macOS" and "Hero" in s["target_ui"] for s in macs))
+        icons = {s["name"] for s in candidates if s.get("subtopic") == "iconography"}
+        self.assertGreaterEqual(len(icons), 8)
+        self.assertTrue({"Lucide", "SVGL", "Tabler Icons", "Phosphor Icons", "macOSicons"} <= icons)
+        self.assertTrue(all(s["capture_mode"] == "demo" for s in candidates if s["group"] == "color_tools"))
+        row = dict(self.cfg["sources"]["mobbin"])
+        override = fetch_pool._candidates({"mixed": {"kind": "Web", "sites": [row]}})[0]
+        self.assertEqual(override["kind"], "App")
+        self.assertEqual([override[k] for k in ("weekly_limit", "daily_limit", "batch_limit")], [14, 4, 2])
+
+    def test_v52_mobbin_pressure_and_limits(self):
+        def plan(past, today=0, config=None):
+            entries = [
+                {"date": "2026-12-18", "sites": [f"mobbin.com/screens/{i}" for i in range(past)]},
+                {"date": "2026-12-19", "batch": "am", "sites": [f"mobbin.com/flows/{i}" for i in range(today)]},
+            ]
+            self.history.write_text(json.dumps({"entries": entries}))
+            return fetch_pool.recommend_candidates("2026-12-19", history_path=self.history,
+                                                   sources_path=config, batch="pm")
+
+        for past in range(6, 11):
+            result = plan(past)
+            q = result["source_quotas"]["Mobbin"]
+            self.assertEqual((q["weekly_used"], q["weekly_limit"], q["daily_limit"], q["batch_limit"]),
+                             (past, 14, 4, 2))
+            self.assertIsNone(q["excluded_reason"])
+            self.assertIn("Mobbin", {s["name"] for s in result["app_candidates"]})
+            kinds = Counter(s["sample_sources"][0]["kind"] for s in result["suggested_slots"])
+            self.assertEqual(result["warnings"], [])
+            self.assertEqual(kinds, {"App": 2, "macOS": 2, "Web": 3})
+        self.assertEqual(plan(14)["source_quotas"]["Mobbin"]["excluded_reason"], "weekly_limit")
+        self.assertEqual(plan(6, 4)["source_quotas"]["Mobbin"]["excluded_reason"], "daily_limit")
+        # 唯一 App 站点且复刻位不足时，不能吞掉 App 保底，也不得突破站点上限。
+        self.cfg["sources"].pop("app_curated")
+        self.cfg["source_quota"]["min_reproductions"] = 7
+        config = self.history.with_name("pressure.yaml")
+        config.write_text(yaml.safe_dump(self.cfg))
+        for past, today, expected in [(6, 2, 2), (6, 3, 1), (13, 0, 1)]:
+            result = plan(past, today, config)
+            self.assertEqual(result["source_quotas"]["Mobbin"]["selected"], expected)
+            self.assertIn("insufficient_reproductions", result["warnings"])
+
+    def test_v52_history_overlay_and_evening_deficit(self):
+        day = "2026-12-19"
+        rows = [
+            {"date": "2026-12-11", "kinds": ["Web"]},
+            {"date": "2026-12-12", "kinds": ["macOS"]},
+            {"date": day, "batch": "am", "kinds": ["Web"] * 7},
+            {"date": day, "batch": "am", "kinds": ["Web"] * 4 + ["macOS"] * 2,
+             "subtopics": ["iconography"], "sites": ["lucide.dev/icons/alarm"]},
+        ]
+        self.history.write_text(json.dumps({"entries": rows}))
+        prefs.ingest_feed_items(self.db_conn, [
+            {"date": "2026-12-18", "channel": "design", "title": "Past", "kind": "App", "item_id": "design:past"},
+            {"date": day, "channel": "design", "title": "Icon", "kind": "Web",
+             "url": "https://lucide.dev/icons/alarm", "payload": {"subtopic": "iconography"}},
+            {"date": day, "channel": "design", "title": "Phone", "kind": "App",
+             "url": "https://mobbin.com/screens/one", "subtopic": "empty_feedback"},
+        ])
+        result = fetch_pool.recommend_candidates(day, str(self.db), self.history, batch="pm")
+        self.assertEqual(result["today_kind_counts"], {"Web": 4, "macOS": 2, "App": 1})
+        self.assertEqual(result["recent_kind_counts"], {"App": 1, "macOS": 1})
+        self.assertEqual(result["today_subtopic_counts"], {"iconography": 1, "empty_feedback": 1})
+        self.assertEqual(Counter(s["sample_sources"][0]["kind"] for s in result["suggested_slots"]),
+                         {"App": 3, "macOS": 1, "Web": 3})
+
+    def test_v52_five_card_batches_use_remaining_day_quota(self):
+        day = "2026-12-19"
+        for batch, expected in (("am", {"App": 1, "macOS": 1, "Web": 3}),
+                                ("pm", {"App": 2, "macOS": 1, "Web": 2})):
+            plan = fetch_pool.recommend_candidates(day, history_path=self.history, batch=batch, target=5)
+            kinds = [s["sample_sources"][0]["kind"] for s in plan["suggested_slots"]]
+            self.assertEqual(plan["warnings"], [])
+            self.assertEqual(Counter(kinds), expected)
+            if batch == "am":
+                self.history.write_text(json.dumps({"entries": [{"date": day, "batch": batch, "kinds": kinds}]}))
+
+    def test_v52_short_batch_and_depleted_pool(self):
+        for size in (5, 6, 8):
+            plan = fetch_pool.recommend_candidates("2026-12-19", history_path=self.history, batch="am", target=size)
+            self.assertEqual(plan["warnings"], [])
+            self.assertEqual(plan["kind_quota"]["Web"]["max"], 3 if size == 5 else 4)
+            self.assertEqual(plan["kind_quota"]["macOS"]["target"], 1 if size == 5 else 2)
+            slots = plan["suggested_slots"]
+            self.assertEqual(len(slots), size)
+            for focus in ("交互", "界面"):
+                self.assertGreaterEqual(sum(s["focus_hint"] in (focus, "兼具") for s in slots), 2 if size == 5 else 3)
+        for key in ("mobbin", "app_curated", "macos_apps"):
+            del self.cfg["sources"][key]
+        config = self.history.with_name("web-only.yaml")
+        config.write_text(yaml.safe_dump(self.cfg))
+        plan = fetch_pool.recommend_candidates("2026-12-19", sources_path=config, history_path=self.history, batch="am")
+        self.assertEqual(len(plan["suggested_slots"]), 4)
+        self.assertTrue({"insufficient_app_sources", "insufficient_macos_sources", "web_ratio_exceeded"}
+                        <= set(plan["warnings"]))
+
+    def test_v52_rolling_fifteen_days_both_batches(self):
+        entries = []
+        for offset in range(15):
+            day = (datetime.date(2026, 12, 19) + datetime.timedelta(days=offset)).isoformat()
+            day_kinds, day_cats, day_subtopics = Counter(), Counter(), Counter()
+            for batch in ("am", "pm"):
+                self.history.write_text(json.dumps({"entries": entries}))
+                plan = fetch_pool.recommend_candidates(day, history_path=self.history, batch=batch, target=7)
+                self.assertEqual(plan["warnings"], [], (day, batch))
+                slots = plan["suggested_slots"]
+                leads = [s["sample_sources"][0] for s in slots]
+                kinds = [c["kind"] for c in leads]
+                cats = [s["category"] for s in slots]
+                subs = [c["subtopic"] for c in leads if c.get("subtopic")]
+                self.assertEqual(len(slots), 7)
+                self.assertEqual(kinds.count("App"), 2)
+                self.assertIn(kinds.count("macOS"), (1, 2))
+                self.assertIn(kinds.count("Web"), (3, 4))
+                self.assertGreaterEqual(len(set(cats)), 4)
+                self.assertLessEqual(max(Counter(cats).values()), 2)
+                self.assertGreaterEqual(sum(s["repro_required"] for s in slots), 3)
+                self.assertLessEqual(sum(s["focus_hint"] == "兼具" for s in slots), 2)
+                for focus in ("交互", "界面"):
+                    self.assertGreaterEqual(sum(s["focus_hint"] in (focus, "兼具") for s in slots), 3)
+                self.assertTrue(all(c.get("target_ui") for c in leads if c["kind"] == "macOS"))
+                self.assertEqual(plan["today_kind_counts"], day_kinds)
+                self.assertEqual(plan["today_subtopic_counts"], day_subtopics)
+                day_kinds.update(kinds)
+                day_cats.update(cats)
+                day_subtopics.update(subs)
+                entries.append({"date": day, "batch": batch, "sites": [c["url"] for c in leads],
+                                "kinds": kinds, "categories": cats, "subtopics": subs})
+            self.assertEqual(day_kinds, {"App": 4, "macOS": 3, "Web": 7})
+            self.assertGreaterEqual(len(day_cats), 5)
+            self.assertLessEqual(max(day_cats.values()), 3)
+            self.assertTrue({"card", "color_surface"} <= day_cats.keys())
+            self.assertGreaterEqual(day_subtopics["iconography"], 1)
+
     def test_same_day_batch_sums_then_db_overlay(self):
         day = "2026-12-16"
         entries = [
