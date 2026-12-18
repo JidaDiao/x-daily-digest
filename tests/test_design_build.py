@@ -72,6 +72,79 @@ class DesignBuildTests(unittest.TestCase):
         p = subprocess.run(cmd, capture_output=True, text=True)
         return p, out_html
 
+    def _v52_blocks(self, kinds, ix=3, *, repeat=False):
+        self.blocks = Path(tempfile.mkdtemp(dir=self.tmp))
+        cats = ["motion", "interaction", "navigation", "card", "component", "layout", "color_surface"]
+        for i, kind in enumerate(kinds):
+            name = "Brand" if repeat and i == 0 else " brand " if repeat and i == 1 else f"Brand {i}"
+            meta = {
+                "key": f"s{i}", "name": f"{name} · 预览", "kind": kind,
+                "url": f"https://www.mobbin.com/screens/{i}" if kind == "App" else f"https://site{i}.test",
+                "category": cats[i % len(cats)], "focus": "交互" if i < ix else "界面",
+                "presentation": "media", "ref_media": "https://img.test/sample.png",
+                "params": ["圆角 12px", "内边距 16px"], "design_principle": "通过间距变化表达信息层次",
+                "how": "点击卡片展开更多详细内容", "fresh": "通过平滑过渡保留当前位置",
+            }
+            if meta["category"] == "color_surface":
+                meta["palette"] = ["#123", "#456", "#789"]
+            if i == 4:
+                meta["subtopic"] = "  IconoGRAPHY  "
+            if i == 3:
+                meta["subtopic"] = "   "
+            demo = '<img src="https://img.test/sample.png">' if kind == "App" else ""
+            (self.blocks / f"{i:02}.html").write_text(
+                f"<!--meta {json.dumps(meta)}-->\n<!--demo-->{demo}<!--/demo-->")
+
+    def test_v52_batch_platform_focus_brand_history_and_retry(self):
+        day = "2026-12-19"
+        valid = ["App"] * 2 + ["macOS"] * 2 + ["Web"] * 3
+        export = self.tmp / "feed.json"
+        args = ("--batch", "am", "--export-feed", str(export))
+        self._v52_blocks(valid)
+        p, _ = self._run_build(day, args)
+        self.assertEqual(p.returncode, 0, p.stdout + p.stderr)
+        history = self.tmp / "history.json"
+        original = history.read_bytes(), export.read_bytes()
+        entry, = json.loads(original[0])["entries"]
+        self.assertEqual(entry["kinds"], valid)
+        self.assertEqual(entry["subtopics"], ["iconography"])
+        self.assertNotIn("subtopic", json.loads(original[1])["items"][3]["payload"])
+        self.assertEqual(json.loads(original[1])["items"][4]["payload"]["subtopic"], "iconography")
+        for kinds, ix, repeat, error in [
+            (["Web"] * 7, 3, False, "Web=7"),
+            (["macOS"] * 3 + ["Web"] * 4, 3, False, "App=0"),
+            (["App"] * 3 + ["Web"] * 4, 3, False, "macOS=0"),
+            (["App", "macOS"] + ["Web"] * 5, 3, False, "Web=5"),
+            (["App"] + ["Web"] * 4, 2, False, "Web≤3"),
+            (valid, 2, False, "交互 2/3"),
+            (valid, 5, False, "界面 2/3"),
+            (valid, 3, True, "Mobbin 同批 App 品牌"),
+        ]:
+            with self.subTest(error=error):
+                self._v52_blocks(kinds, ix, repeat=repeat)
+                p, _ = self._run_build(day, (*args, "--allow-short"))
+                self.assertEqual(p.returncode, 2, p.stdout + p.stderr)
+                self.assertIn(error, p.stdout)
+                self.assertEqual((history.read_bytes(), export.read_bytes()), original)
+        self._v52_blocks(["App", "macOS"] + ["Web"] * 3, ix=2)
+        p, _ = self._run_build(day, args)
+        self.assertEqual(p.returncode, 0, p.stdout + p.stderr)
+        entry, = json.loads(history.read_bytes())["entries"]
+        self.assertEqual(len(entry["kinds"]), 5)
+
+    def test_v52_date_boundary_and_daily_build(self):
+        self._v52_blocks(["Web"] * 7, ix=2)
+        for day in ("2026-12-16", "2026-12-18"):
+            p, _ = self._run_build(day, ("--batch", "am"))
+            self.assertEqual(p.returncode, 0, p.stdout + p.stderr)
+        for app, mac, web, error in [(2, 3, 5, "App=2"), (4, 1, 5, "macOS=1"), (3, 2, 9, "Web=9"),
+                                     (3, 2, 5, None), (4, 3, 7, None)]:
+            self._v52_blocks(["App"] * app + ["macOS"] * mac + ["Web"] * web, ix=4)
+            p, _ = self._run_build("2026-12-19")
+            self.assertEqual(p.returncode, 2 if error else 0, p.stdout + p.stderr)
+            if error:
+                self.assertIn(error, p.stdout)
+
     def test_batch_history_cooldown_limits_and_restart(self):
         # 复制构建入口到临时目录，验证默认输出名不会污染真实历史或覆盖早批。
         design = self.tmp / "design"

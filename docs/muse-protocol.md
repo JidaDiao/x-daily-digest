@@ -15,7 +15,7 @@
 |---|---|---|
 | **Grok Bot** | 每天 4 批宽收 X 公开贴，投递 `items-YYYY-MM-DDTHH.json` + `media/` 到 VPS `/srv/daily/inbox/x/` | **停用周六副业精选（`items-sidehustle-*.json`）**；不直接向用户发每日打卡消息 |
 | **collect.py（本地/VPS）** | 每天 5 批并发抓取 GitHub、HN、20 站 AI/工程源与 93 站博客，产出 `items-public-YYYY-MM-DDTHH.json` | 支持 `--ingest-fallback` 在 Muse 未跑时以确定性分兜底入库 |
-| **Muse（统一 LLM 加工层）** | ① 资讯+博客中文改写、语义评分、水文过滤、事件聚类并入库；<br>② 早晚各 6–8 条设计灵感（Web/macOS 取样与复刻、App 用 Mobbin 原素材）并入库；<br>③ **每周一**基于收藏设计元素生成一套本周主题皮肤包并推送生效 | 通过 `Bearer $DAILY_API_TOKEN` 调 VPS API 完成读写 |
+| **Muse（统一 LLM 加工层）** | ① 资讯+博客中文改写、语义评分、水文过滤、事件聚类并入库；<br>② 早晚各 5–8 条设计灵感（Web/macOS 取样与复刻、App 用原素材）并入库；<br>③ **每周一**基于收藏设计元素生成一套本周主题皮肤包并推送生效 | 通过 `Bearer $DAILY_API_TOKEN` 调 VPS API 完成读写 |
 
 ---
 
@@ -35,7 +35,7 @@ Authorization: Bearer <DAILY_API_TOKEN>
 - `top_liked_keys` / `top_avoided_keys`：经过 `learning.py v2` 原因分级加权后的真实钥匙分数
 - `dislike_reason_counts` / `like_reason_counts`：近 30 天结构化原因统计（如 `no_info_gap`、`low_quality`、`not_interested`、`author_mute`）
 - `recent_comments`：用户手写短评
-- `design_profile`：设计偏好画像（Web / macOS / App / 标签 / 站点）
+- `design_profile` 提供设计偏好画像。`design_kind_recent` 与 `design_focus_recent` 统计近 7 天有效设计入库，按 Web / macOS / App 和交互 / 界面 / 兼具分别计数。
 
 ### 第 2 步：资讯与博客语义加工并写入持久内容池
 
@@ -94,13 +94,17 @@ Content-Type: application/json
 
 > `news` / `blog` 的 `payload` 所有子字段均可选，前端有则展示、纯文字无图绝不渲染空白占位；`collect.py` 与 `score.py` 会自动透传 GitHub `stars` / `stars_today` / `language`、HN `points` / `comments` / `discuss`、博客 `word_count` / `read_min` 与去重合并后的 `also`。
 
-### 第 3 步　设计灵感 v5 早晚批
+### 第 3 步　设计灵感 v5.2 早晚批
 
-1. 在有偏好库的环境用 `python3 src/design/tools/fetch_pool.py --date DATE --batch am --target 7 --prefs-db "$PREFS_DB"` 读取只读快照，跨机器仅传建议与配额。核对 [选题规范](design-inspiration.md) 的 `source_quotas`、`suggested_slots` 和 `warnings`。晚批改用 `--batch pm`，优先补足早批欠缺的类别，避开已用站点。每批目标 7 条，允许 5–8 条，平台比例自由。每批至少 4 类、单类 ≤2，交互和界面各 ≥2、兼具 ≤2。全天至少 5 类、单类 ≤3。每批 2 个探索位，至少 4 条 `hybrid` 或 `demo`。
-2. 目录站必须进入具体组件或作品子页。用 `python3 src/design/tools/inspect_site.py URL OUT_DIR --selector CSS` 取样。确认 `tokens.json.capture_scope=component` 后用 `crop.png`，只有整屏时传 `--ref-scope viewport`。截图或视频通过 `POST /api/design/media?date=DATE&key=KEY&ext=EXT` 上传。App 只用 Mobbin 具体 screen 或 flow 原素材。
+自 2026-12-19 起，每批 5–8 条，目标 7 条。App 1–3、macOS 1–3、Web 1–4，全天目标 4 / 3 / 7。每批至少 4 类、单类 ≤2，交互和界面各 ≥3、兼具 ≤2。5 条时 Web ≤3，macOS 目标 1，交互和界面各 ≥2。全天至少 5 类、单类 ≤3。每批 2 个探索位，至少 3 条 `hybrid` 或 `demo`，全天至少 6 条。旧日期执行原规则。
+
+1. 运行 `python3 src/design/tools/fetch_pool.py --date DATE --batch am --target 7 --prefs-db "$PREFS_DB"` 读取只读快照，跨机器仅传建议与配额。按[选题规范](design-inspiration.md)核对 `source_quotas`、`kind_quota`、`suggested_slots` 和 `warnings`。晚批用 `--batch pm`，根据 `today_kind_counts` 和 `today_subtopic_counts` 补齐平台与子题，每天至少 1 条 `iconography`，轮换卡片与配色。
+2. 目录站必须进入具体组件或作品子页。用 `python3 src/design/tools/inspect_site.py URL OUT_DIR --selector CSS` 取样。确认 `tokens.json.capture_scope=component` 后用 `crop.png`，只有整屏时传 `--ref-scope viewport`。截图或视频通过 `POST /api/design/media?date=DATE&key=KEY&ext=EXT` 上传。App 只用原图或原视频。Mobbin 每批 ≤2、每日 ≤4、7 天 ≤14，同批品牌不可重复。macOS 须取 `target_ui` 指定的桌面实景，官网营销 Hero 以 `marketing_hero_rejected` 退回。
 3. 依照[协同协议](dual-llm-protocol.md) 创建 P0 任务，必跑 `grok-blueprint`，提交 `spec` 后生成。用 `render_diff.py` 验真，视觉评审后复验修订稿。调度端对蓝图、批审、视觉评审分别设置 180s，生成设置 210s。Grok 不可用时上报降级，由 Muse 补做同一蓝图及硬检，保留补审标记。
 4. 填实 `params`（至少两项）、`design_principle`、`adapt_notes`、交互的 `how` 和 `fresh`。配色至少 3 个不同的 `palette` 色值，排版至少 2 阶 `type_scale`。有 `demo_html` 就附 ≥ 4 行、≥ 40 字符的有效 `code`。将裁判返回的 `craft_meta`、`fidelity` 和 `default_view` 原样传入。单模型硬检通过且最终分 ≥ 75 或双模型达标 ≥ 78 时优先展示复刻。
 5. 运行 `python3 src/design/build.py DATE --batch am --blocks DIR --export-feed design-DATE-am.json --check`（晚批统一换成 `pm`，使用独立 blocks 目录），给导出对象增加顶层 `"strict_design": true` 后提交到 `POST /api/feed/ingest`。核对 `filtered`、`reasons` 和 `warnings`。遇到 `directory_homepage_rejected` 必须更换 URL 并重新取样。查看 `design_quality_issues` 中的 `poor_repro` 返工项，不对原站扣分。
+
+交互与动效须实测状态转换。出现 `static_interaction_demo` 时重做交互或更换素材。卡片与图标突出自身造型，配色须给出完整可迁移色板或用色实景，纯色板可省略 `demo_html`，直接展示 `token` 舞台。
 
 ### 第 3.5 步　执行 P2 补标与原子拆解
 

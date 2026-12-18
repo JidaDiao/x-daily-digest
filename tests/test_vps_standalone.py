@@ -54,6 +54,24 @@ class VpsStandaloneSmokeTests(unittest.TestCase):
     def tearDown(self):
         shutil.rmtree(self.tmp, ignore_errors=True)
 
+    def test_v52_directory_fallback_without_design_yaml(self):
+        import yaml
+        catalog = yaml.safe_load((ROOT / "src/design/sources.yaml").read_text())
+        expected = {s["url"]: s["source_type"] == "directory" for g in catalog["sources"].values()
+                    for s in g.get("apps") or g.get("sites") or [g]}
+        probe = """
+import json, sys, prefs
+for url, directory in json.load(sys.stdin).items():
+    assert prefs.is_directory_homepage_url(url) == directory, url
+assert prefs.is_directory_homepage_url('https://60fps.design/motion')
+assert prefs.is_directory_homepage_url('https://rauno.me/craft')
+assert not prefs.is_directory_homepage_url('https://rauno.me/craft/interaction-design')
+"""
+        proc = subprocess.run([sys.executable, "-c", probe], cwd=self.bin_dir,
+                              env={**self.env, "DESIGN_SOURCES_YAML": str(self.tmp / "absent.yaml")},
+                              input=json.dumps(expected), text=True, capture_output=True)
+        self.assertEqual(proc.returncode, 0, proc.stdout + proc.stderr)
+
     def test_standalone_pref_summary_collect_build_and_api(self):
         # 1) 初始化 DB 并灌入测试信号与流条目
         seed_code = (

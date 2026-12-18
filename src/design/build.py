@@ -5,14 +5,15 @@
   python3 build.py 2026-12-10 [--allow-short] [--blocks DIR] [--out FILE] [--export-feed FILE] [--check]
 
 规则分层（向后兼容旧日期页面）：
-- --batch am/pm：v5 早晚独立构建，每批 5–8 条，交互/界面各 ≥2，兼具 ≤2；
+- --batch am/pm：v5 早晚独立构建，每批 5–8 条，兼具 ≤2；
+- 2026-12-19 起按 sources.yaml 校验平台，6–8 条交互/界面各 ≥3，5 条各 ≥2；
 - date < 2026-11-01：旧 4 条规则（Web>=2, App>=2）
 - 2026-11-01 <= date < 2026-12-10：8 条规则（Web=4, App=4，交互>=4，界面>=3）
 - date >= 2026-12-10（设计灵感 2.0）：
-  * 固定 10 条，支持 kind in ("Web", "macOS", "App")，具体各品类数量不做约束；
+  * 旧无批次模式固定 10 条，支持 kind in ("Web", "macOS", "App")；
   * focus in ("交互", "界面", "兼具")（兼具 <= 2），要求 交互 >= 4、界面 >= 3；
   * Web / macOS 为可交互 live demo（推荐带 knobs 与 <!--code-->）；
-  * App 为 Mobbin 原图/原视频（支持外置 .mp4 data-src 与兼容旧 data-b64）；
+  * App 为原图/原视频（支持外置 .mp4 data-src 与兼容旧 data-b64）；
   * v5 从 2026-12-12 起，目录按具体作品去重，产品按站点冷却。
 """
 from __future__ import annotations
@@ -56,18 +57,21 @@ A.history = os.path.abspath(A.history) if A.history is not None else os.path.joi
 os.chdir(SCRIPT_DIR)
 
 date = A.date
-if A.batch is not None:
-    if not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9_-]{0,31}", A.batch):
+IS_V5_2 = date >= "2026-12-19"
+if A.batch is not None or IS_V5_2:
+    if A.batch is not None and not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9_-]{0,31}", A.batch):
         ap.error("batch 必须是 1–32 位字母、数字、下划线或短横线")
     try:
-        _dt.date.fromisoformat(date)
+        if _dt.date.fromisoformat(date).isoformat() != date:
+            raise ValueError
     except ValueError:
         ap.error("date 必须为 YYYY-MM-DD")
     import yaml
     with open("sources.yaml", encoding="utf-8") as cfg_file:
         config = yaml.safe_load(cfg_file)
     category_quota = config["category_quota"]
-    A.allow_short = False
+    if A.batch:
+        A.allow_short = False
 DEFAULT_OUT = f"{date}-{A.batch}.html" if A.batch else f"{date}.html"
 IS_V3 = "2026-11-01" <= date < "2026-12-10"
 IS_V4 = bool(A.batch) or date >= "2026-12-10"
@@ -185,7 +189,7 @@ def site_of(name, url):
     if IS_V5:
         host, path = prefs.design_url_parts(url)
         if host:
-            return host + path if prefs.directory_host(url) else host
+            return host + path if prefs.directory_host(url, v52=IS_V5_2) else host
     if "mobbin.com" in (url or ""):
         return name.split(" · ")[0].strip().lower()
     p = urlparse(url or "")
@@ -215,6 +219,9 @@ for f in files:
         meta = json.loads(m.group(1))
     except Exception as e:
         sys.exit(f"[build] {f}: meta 不是合法 JSON：{e}")
+    # 历史和 feed 共用同一子题名，空白值不计入配额。
+    if isinstance(meta.get("subtopic"), str):
+        meta["subtopic"] = meta["subtopic"].strip().lower() or None
     blocks.append((f, s, meta))
 
 LAYOUT = load_layout(A.blocks)
@@ -253,6 +260,10 @@ else:
             low, high = config["batch_min"], config["batch_max"]
             if not low <= total_n <= high:
                 ERR.append(f"批次 {A.batch} 共 {total_n} 条，需要 {low}–{high} 条")
+        elif IS_V5_2:
+            low, high = 2 * config["batch_min"], 2 * config["batch_max"]
+            if not low <= total_n <= high and not (total_n < low and A.allow_short and short):
+                ERR.append(f"全天共 {total_n} 条，需要 {low}–{high} 条")
         elif total_n > 10:
             ERR.append(f"本期共 {total_n} 条，设计灵感 2.0 固定 10 条（Web/macOS/App 比例不限），多出来的移走")
         elif total_n < 10:
@@ -275,6 +286,28 @@ else:
             else:
                 WARN.append(f"条数不足放行：{msg}；原因：{short}")
 
+    min_ix, min_ui = (2, 2) if A.batch else (4, 3)
+    max_both = 2 if IS_V4 else 1
+    if IS_V5_2:
+        limits, focus = prefs.design_quotas(config, A.batch, len(blocks))
+        min_ix, min_ui, max_both = focus["min_ix"], focus["min_ui"], focus["max_both"]
+        for kind, rule in limits.items():
+            count = kinds.count(kind)
+            # 无批次构建仅约束 App/macOS 下限和 Web 上限，保留旧的 10 条入口。
+            if (A.batch or kind != "Web") and count < rule["min"]:
+                ERR.append(f"平台配额不足：{kind}={count}，要求 {kind}≥{rule['min']}")
+            if (A.batch or kind == "Web") and count > rule["max"]:
+                ERR.append(f"平台配额超限：{kind}={count}，要求 {kind}≤{rule['max']}")
+
+        brands = set()
+        for f, _, m in blocks:
+            if prefs.design_url_parts(m.get("url"))[0] != "mobbin.com":
+                continue
+            brand = str(m.get("name") or "").split(" · ")[0].strip().casefold()
+            if not brand or brand in brands:
+                ERR.append(f"{f}: Mobbin 同批 App 品牌缺失或重复：{brand}")
+            brands.add(brand)
+
     # focus 校验
     FOC = ("交互", "界面", "兼具")
     ix = ui = both = 0
@@ -292,22 +325,20 @@ else:
             ui += 1
         if fo == "兼具":
             both += 1
-    max_both = 2 if IS_V4 else 1
     if both > max_both:
         ERR.append(f"兼具 {both} 条，最多允许 {max_both} 条")
     need = []
-    min_ix, min_ui = (2, 2) if A.batch else (4, 3)
     if ix < min_ix:
         need.append(f"交互 {ix}/{min_ix}")
     if ui < min_ui:
         need.append(f"界面 {ui}/{min_ui}")
-    if need and not (A.allow_short and short):
+    if need and (IS_V5_2 or not (A.allow_short and short)):
         ERR.append("focus 覆盖不够：" + "；".join(need))
     elif need:
         WARN.append("focus 不足已放行：" + "；".join(need))
 
     # 素材校验：v5 允许 Web/macOS 走 media（原站高清实拍）或 token 舞台（palette/type_scale），不再硬逼盲搓 demo
-    strict_v5_mode = IS_V5 and not (A.allow_short and short)
+    strict_v5_mode = IS_V5_2 or (IS_V5 and not (A.allow_short and short))
     cat_hist: dict[str, int] = {}
     for f, s, m in blocks:
         d = part(s, "demo")
@@ -327,7 +358,7 @@ else:
             # App 的 demo 区块是原始图像/录像外壳，不导出为 demo_html。
             demo = d if k in ("Web", "macOS") and pres != "media" else ""
             issues = prefs.design_quality_issues(
-                m.get("url"), {**m, "category": cat, "demo_html": demo, "code": code_txt}
+                m.get("url"), {**m, "category": cat, "demo_html": demo, "code": code_txt}, date=date
             )
             if issues:
                 (ERR if strict_v5_mode else WARN).append(f"{f}: {', '.join(issues)}")
@@ -721,7 +752,7 @@ if A.export_feed:
             payload["batch"] = A.batch
         # 向后兼容透传 Design Vault 检索语义、展示保真配置与双模型溯源字段
         for opt_k in (
-            "category", "patterns", "use_cases", "aesthetic",
+            "category", "subtopic", "patterns", "use_cases", "aesthetic",
             "motion_level", "surface_tone", "design_principle",
             "retrieval_queries", "adapt_notes", "avoid_when", "atoms",
             "presentation", "default_view", "stage_bg", "demo_scale",
@@ -796,6 +827,8 @@ if should_record and not ERR:
         "sites": [site_of(m.get("name", ""), m.get("url", "")) for _, _, m in blocks],
         "elements": sorted({str(x).strip().lower() for _, _, m in blocks for x in (m.get("elements", []) + [m.get("key")]) if x}),
         "categories": [str(m.get("category")).strip().lower() for _, _, m in blocks if m.get("category")],
+        "kinds": kinds,
+        "subtopics": [m["subtopic"] for _, _, m in blocks if m.get("subtopic")],
     })
     ents.sort(key=lambda e: (e.get("date") or "", e.get("batch") or ""))
     htmp = f"{A.history}.tmp.{os.getpid()}"

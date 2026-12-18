@@ -8,6 +8,13 @@
 
 核对至少两项 `params`、`design_principle` 与 `adapt_notes`。检查配色类 `palette` ≥ 3 色、排版类 `type_scale` ≥ 2 阶。修订稿保留分析字段，代码 ≥ 4 个有效行且 ≥ 40 字符，复验后交 P2 补标。
 
+## v5.2 先核对内容（2026-12-19 起）
+
+- `kind == "macOS"` 须能指认 `target_ui` 指定的桌面窗口、菜单栏弹层、HUD 或图标。官网营销 Hero 大标题或标语直接退回蓝图，返回 `{"ok": false, "reason": "marketing_hero_rejected"}`。
+- `interaction` / `motion` 或 `focus=交互` 对照触发前后画面和回放，核验过渡、反馈和实际状态变化。静态排版、空脚本或只放按钮均退回。
+- `color_surface` 核对可迁移的 `palette[]`、各色角色与真实用色卡片。纯色板可仅用 `token` 舞台，允许省略 `demo_html`，无需伪造标题或为纯色板评分代码。
+- `card` 和 `subtopic=iconography` 对照卡片或图标自身的轮廓、负形、圆角、描边和光影，泛列表和营销文字不能通过。
+
 ## 6 维评分 Rubric（每维 0–10，允许 0.5 步进，严禁友情高分）
 - `color_tone`（20%）：背景、文字对比度、强调色、渐变与原站一致度（原站深色画成浅色 ≤ 2 分）。
 - `typography_spacing`（20%）：字号字重层级、字距行高、留白节奏、圆角同心度与信息密度。

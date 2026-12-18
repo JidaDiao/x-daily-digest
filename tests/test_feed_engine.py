@@ -6,6 +6,7 @@ import sys
 import tempfile
 import unittest
 from pathlib import Path
+from unittest import mock
 
 BIN = Path(__file__).resolve().parents[1] / "src" / "daily-portal" / "bin"
 sys.path.insert(0, str(BIN))
@@ -23,6 +24,146 @@ class FeedEngineTests(unittest.TestCase):
         self.c.close()
         if os.path.exists(self.tmp.name):
             os.unlink(self.tmp.name)
+
+    def test_v52_platform_window_in_design_all_and_replay(self):
+        designs = [
+            {"channel": "design", "kind": kind, "category": "card", "score": 90 - i,
+             "url": f"https://source{i}.test", "author": f"Designer {i}", "_explore_cand": i == 4}
+            for i, kind in enumerate(["Web"] * 6 + ["App", "macOS"])
+        ]
+        news = [{"channel": "news", "score": 100, "author": f"Writer {i}"} for i in range(16)]
+        for channel in ("design", "all"):
+            for mixed in (False, True):
+                with self.subTest(channel=channel, mixed=mixed):
+                    pool = [dict(x) for x in (designs if mixed else designs[:6])]
+                    if channel == "all":
+                        pool.extend(dict(n) for n in news)
+                    result = feed_ranker._interleave_and_diversify(pool, channel, len(pool))
+                    self.assertEqual(len(result), len(pool))
+                    kinds = [it["kind"] for it in result if it["channel"] == "design"]
+                    expected = ["Web", "Web", "App", "Web", "Web", "macOS", "Web", "Web"]
+                    self.assertEqual(kinds, expected if mixed else ["Web"] * 6)
+        previous = [designs[0], news[0], {**designs[1], "kind": "web"}, news[1]]
+        # 只看设计位，跨 seen 回放接续。首选其他平台若来源已满，仍不可突破上限。
+        replay = feed_ranker._interleave_and_diversify(designs[2:], "all", 1, previous)
+        self.assertEqual(replay[0]["kind"], "App")
+        capped = [{**d, "author": designs[6]["author"]} if d["channel"] == "design" else d for d in previous]
+        replay = feed_ranker._interleave_and_diversify(designs[2:], "design", 1, capped)
+        self.assertEqual(replay[0]["kind"], "macOS")
+
+    @staticmethod
+    def _design(i, kind, score, category="card"):
+        return {"item_id": f"design:{i}", "channel": "design", "source": "design", "kind": kind,
+                "title": f"Card {i}", "category": category, "url": f"https://site{i}.test",
+                "author": f"Designer {i}", "base_score": score}
+
+    def test_rank_feed_retains_platform_before_diversifying(self):
+        items = [self._design(i, kind, 96 - i) for i, kind in enumerate(["Web"] * 4 + ["App", "macOS"])]
+        self.assertEqual(prefs.ingest_feed_items(self.c, items)["inserted"], 6)
+        for channel in ("design", "all"):
+            result = feed_ranker.rank_feed(self.c, channel=channel, limit=6)
+            self.assertEqual([i["kind"] for i in result["items"]], ["Web", "Web", "App", "Web", "Web", "macOS"])
+
+    def test_platform_choice_preserves_category(self):
+        prefs.ingest_feed_items(self.c, [
+            self._design(0, "Web", 98), self._design(1, "Web", 97, "motion"),
+            self._design(2, "App", 94), self._design(3, "macOS", 93, "navigation"),
+        ])
+        items = feed_ranker.rank_feed(self.c, channel="design", limit=4)["items"]
+        self.assertEqual((items[2]["kind"], items[2]["category"]), ("macOS", "navigation"))
+
+    def test_category_relaxes_before_platform_and_recovers_for_web_only(self):
+        pool = [
+            {"channel": "design", "kind": "Web", "category": "card", "score": 98},
+            {"channel": "design", "kind": "Web", "category": "motion", "score": 97},
+            {"channel": "design", "kind": "Web", "category": "card", "score": 96},
+            {"channel": "design", "kind": "Web", "category": "navigation", "score": 95},
+        ]
+        app = {"channel": "design", "kind": "App", "category": "card", "score": 50}
+        for candidates, expected in ((pool + [app], 50), (pool, 95)):
+            picked = feed_ranker._interleave_and_diversify(candidates, "design", 3)
+            self.assertEqual(picked[2]["score"], expected)
+
+    def test_platform_choice_preserves_exploration(self):
+        prefs.ingest_feed_items(self.c, [
+            self._design(0, "App", 99, "layout"), self._design(1, "macOS", 98, "component"),
+            self._design(2, "Web", 97), self._design(3, "Web", 96, "motion"),
+            self._design(4, "App", 95, "interaction"), self._design(5, "macOS", 70, "navigation"),
+        ])
+
+        def score(row, *args):
+            return row["base_score"], {"factor": 1, "why": []}, row["kind"] == "macOS"
+
+        with mock.patch.object(feed_ranker, "_score_row", score):
+            items = feed_ranker.rank_feed(self.c, channel="design", limit=5)["items"]
+        self.assertEqual([i["kind"] for i in items[2:]], ["Web", "Web", "macOS"])
+        self.assertTrue(items[4]["explore"])
+
+    def test_all_platform_choice_preserves_author_and_cluster_cooldown(self):
+        for field in ("author", "event_cluster"):
+            with self.subTest(field=field):
+                pool = [{"channel": "news", "score": 100, "author": f"Writer {i}"} for i in range(6)]
+                pool.extend([
+                    {"channel": "design", "kind": "Web", "score": 95},
+                    {"channel": "design", "kind": "Web", "score": 94, field: "OtherAuthor"},
+                    {"channel": "design", "kind": "App", "score": 93, field: "OtherAuthor"},
+                    {"channel": "design", "kind": "macOS", "score": 92, field: "FreshAuthor"},
+                ])
+                items = feed_ranker._interleave_and_diversify(pool, "all", 9)
+                self.assertEqual([items[i]["kind"] for i in (2, 5, 8)], ["Web", "Web", "macOS"])
+
+    def test_platform_window_across_ordered_pages_and_seen_replay(self):
+        cards = [self._design(i, "Web", 90 - i) for i in range(3)] + [self._design(3, "App", 40)]
+        prefs.ingest_feed_items(self.c, cards)
+        for channel in ("design", "all"):
+            with self.subTest(channel=channel):
+                first = feed_ranker.rank_feed(self.c, channel, limit=2, exclude_ids=[])["items"]
+                self.assertEqual([it["kind"] for it in first], ["Web", "Web"])
+                ids = [it["item_id"] for it in first]
+                second = feed_ranker.rank_feed(self.c, channel, limit=2, exclude_ids=ids)["items"]
+                self.assertEqual([it["kind"] for it in second], ["App", "Web"])
+        prefs.ingest_feed_items(self.c, [self._design(4, "macOS", 30),
+                                         {"item_id": "news:1", "channel": "news", "title": "One"}])
+        # 同一批 ID 的顺序决定窗口，资讯与失效 ID 不占设计位。无序集合只做排除。
+        w0, w1 = cards[0]["item_id"], cards[1]["item_id"]
+        for exclude, expected in [
+            (("design:4", w0, "news:1", w1, "missing"), "App"),
+            ((w0, w1, "design:4", "news:1", "missing"), "Web"),
+            ({w0, w1, "missing"}, "Web"),
+        ]:
+            page = feed_ranker.rank_feed(self.c, "design", limit=1, exclude_ids=exclude)
+            self.assertEqual(page["items"][0]["kind"], expected, exclude)
+
+        # 前页一张 Web + 本页一张未读 Web，或前页两张 Web 后直接进入回看。
+        for i in (2, 3, 4):
+            prefs.record_impression(self.c, f"design:{i}", dwell_ms=3000)
+        for exclude in ([w0], [w0, w1]):
+            page = feed_ranker.rank_feed(self.c, "design", exclude_ids=exclude, include_seen=True)
+            replay = [it for it in page["items"] if it["seen_replay"]]
+            self.assertEqual(replay[0]["kind"], "App")
+
+    def test_default_pages_diversify_until_alternatives_run_out(self):
+        cards = [self._design(i, "Web", 90 - i) for i in range(12)]
+        news = [{"item_id": f"news:{i}", "channel": "news", "title": f"News {i}",
+                 "author": f"Writer {i}", "base_score": 99} for i in range(24)]
+        prefs.ingest_feed_items(self.c, cards + news)
+        for extra in (0, 6):
+            if extra:
+                prefs.ingest_feed_items(self.c, [self._design(12 + i, k, 40 - i)
+                                                 for i, k in enumerate(["App"] * 3 + ["macOS"] * 3)])
+            for channel in ("design", "all"):
+                with self.subTest(channel=channel, extra=extra):
+                    ids, kinds = [], []
+                    total = len(cards) + extra + (len(news) if channel == "all" else 0)
+                    while len(ids) < total:
+                        page = feed_ranker.rank_feed(self.c, channel, exclude_ids=ids)["items"]
+                        self.assertEqual(len(page), min(8, total - len(ids)))
+                        ids.extend(it["item_id"] for it in page)
+                        kinds.extend(it["kind"] for it in page if it["channel"] == "design")
+                    self.assertEqual(len(set(ids)), total)
+                    self.assertEqual(kinds.count("Web"), 12)
+                    if extra:
+                        self.assertNotIn("WWW", "".join(k[0] for k in kinds))
 
     def test_blog_day_uses_shanghai_ingestion_time_and_independent_week(self):
         now = datetime.datetime.now(prefs.SH)

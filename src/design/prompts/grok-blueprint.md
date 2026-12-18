@@ -2,7 +2,14 @@
 
 P0 必跑此步骤，蓝图超时 180s。检查 `source_type` 和最终 URL。目录站必须进入具体组件或作品子页再用 `--selector` 截 `crop.png`。如果收到的是首页、泛列表或登录页，返回 `{"ok":false,"reason":"directory_homepage_rejected"}`，要求更换证据。只有整屏时标 `capture_scope="viewport"` 并点明目标区域。
 
-你将收到某款 Web / macOS 设计的**硬证据包**：
+## v5.2 取样判定（2026-12-19 起）
+
+- 对 `kind == "macOS"`，逐项核对 `target_ui`，指出真实窗口、标题栏、菜单栏弹层、HUD 或桌面图标的边界。若主体是产品官网营销 Hero 大标题或标语，立即返回 `{"ok": false, "reason": "marketing_hero_rejected"}`，要求重采。套上窗口边框也不能通过。
+- `interaction` / `motion` 必须有真实状态转换或动效证据。写明触发动作、前后状态、时长与反馈。静态文案不能充当交互。
+- `color_surface` 提供完整可迁移的 `palette[]`，说明背景、表面、文字及强调色的用途，或展示这些颜色在真实卡片上的应用。纯色板直接使用 `token` 舞台，省略 `demo_html`，禁止补一个假标题。
+- `card` 与 `subtopic=iconography` 截取单件造型，说明轮廓、负形、描边、圆角、分层和光影。排除目录截图与工具站宣传文案。
+
+你将收到某款 Web / macOS 设计的**硬证据包**
 - 附件图像：`crop.png`（或 `shot.png`，原站 2x 截图）
 - `tokens.json`（真实 `:root` CSS 变量、计算样式、高频色值 Top 12、`@keyframes`、`cubic-bezier`）
 - `dom_excerpt.html`（目标组件精简 DOM）
